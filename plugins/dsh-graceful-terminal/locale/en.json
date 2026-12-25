@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Graceful terminal",
+    "description": "Let agents use the terminal with fewer, more accurate calls: structured exit codes, working directory, paginated output, and sandbox facts.",
+    "detail": "docs/DETAIL.md"
+  }
+}

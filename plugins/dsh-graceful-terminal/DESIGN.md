@@ -1,0 +1,218 @@
+# 更优雅的终端 — 设计文档
+
+## 1. 背景
+
+DeepSeek Harness（DSH）当前的模型侧终端能力由以下几类工具构成：
+
+| 工具 | 包 | 形态 |
+|---|---|---|
+| `bash` | `@deepseek-ai/dsh-tool-bash` | 一次性执行 `bash -c`，可进后台 job |
+| `pwsh` | `@deepseek-ai/dsh-tool-pwsh` | 一次性执行 PowerShell，可进后台 job |
+| `bash`（持久） | `@deepseek-ai/dsh-tool-bash-persistent` | 每个 Agent 一个持久 bash，状态跨调用保留，串行执行 |
+| `pwsh`（持久） | `@deepseek-ai/dsh-tool-pwsh-persistent` | 同上，PowerShell 版 |
+| `terminal_*`（6 个） | `@deepseek-ai/dsh-tool-terminal`（实验性，opt-in） | 持久 PTY：open/send/read/signal/close/list |
+| `job_*`（3 个） | `@deepseek-ai/dsh-tool-jobs` | 后台 job：output/kill/list |
+
+DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 job；持久工具与 `terminal_*` 为组合选项（`docs/reference/changes/terminal-bundle` 中 `packages/experimental/terminal-bundle` 才挂载）。
+
+### 1.1 当前终端功能的痛点
+
+以下每一条都对应源码 README、工具目录或实际行为中可查证的约束。
+
+#### A. 模型侧（工具使用与结果解读）
+
+1. **每次调用都是全新 shell，状态不保留。** `bash`/`pwsh` 每次 `bash -c` 新进程，`cd`、环境变量、venv 激活、函数都不保留；Agent 要么每条命令重复 `cd ... && ...` 和 `export ...`，要么改用持久工具；而持久工具不支持交互输入，且一旦出错会重置整个 shell。
+2. **输出是原始文本，模型要自己"看"终端。** 没有统一的结构化结果：stdout/stderr/exit code/超时/截断/溢出文件/沙箱拒绝各以文本或约定标记混在一起。失败时模型常要再跑 `echo $?`、再读一遍输出，反复猜测。
+3. **会话状态只能靠模型自己记。** 当前工作目录、已激活的环境、正在运行的 job、有没有未关闭的终端会话，模型要在上下文里维护这些信息；一旦压缩或上下文丢失，就容易发出上下文错误的命令。
+4. **持久工具是"全有或全无"。** `tool-bash-persistent` 超时、取消、`exit` 都会关闭 shell 并丢弃状态；交互式命令会一直跑到超时。对大多数任务来说，要么承受一次性 shell 的重复成本，要么承受持久 shell 的脆弱性。
+5. **长输出与截断不友好。** 一次性 `bash` 的默认输出上限是 64,000 字节（`bash-local` 的 `maxOutputBytes`），超出截尾并报告 spill 文件；持久工具保前缀，并可能显式告知"前缀已被终端丢弃"。模型需要自己决定是否分页、读取 spill、改跑更窄的命令，缺少内建的"下一段"能力。
+6. **交互和 TTY 场景门槛高。** `terminal_*` 有 6 个工具、带会话 id、控制权（用户接管后 Agent 只能读）、信号、分页与多种等待原因（`stdin_read`/`inferred_idle`/`timeout`/`session_exit`），对 REPL、调试器、需要密码/确认的程序来说确有必要，但对"跑一条命令看看输出"太重；同时它还是实验性 opt-in，默认组合里没有。
+7. **后台任务与终端会话是两套心智模型。** `run_in_background` 与 `job_output`/`job_kill`/`job_list`；`terminal_*` 又有自己的 `terminal_send(run_in_background)`；`job_output` 的 `wait` 与 `terminal_send` 的等待原因语义不同，模型容易选错。
+8. **平台差异导致命令方言选择。** Windows 上是 `pwsh`、POSIX 上是 `bash`，没有翻译；模型经常写错方言或路径分隔符，然后靠失败重试修正。
+9. **沙箱升级要先撞墙。** 被拒绝后要用 `sandbox_permissions` + `justification` 重试同一条命令并触发用户审批；"先试再问"的次数多，用户等待也多。
+10. **工具描述本身很长且固定。** `bash` 的 schema description 固化了一大段删除/移动路径安全提示与沙箱说明，占用每个请求的 token；而实际安全提示只在少数调用里相关。
+
+#### B. 用户体验侧（Web GUI）
+
+1. **终端工具调用在界面上是"一大段文本"。** `bash` 的结果卡片展示截断后的文本，长输出需要在对话里滚动；用户想看完整输出只能去 spill 文件或重新执行。
+2. **Agent 的持久终端与人手开的终端相互独立。** 右侧栏终端是用户的（用户沙箱权限），Agent 终端（`terminal-panel`）需要额外挂载；用户很难在同一处看到 Agent 的执行状态和正在跑的命令。
+3. **后台 job 列表显示所有运行中的前台命令**，且未区分哪一行仍是某次工具调用正在等待的（`tool-bash` Known Limitations），列表噪音偏高。
+4. **会话重放对结果文本的解析依赖约定标记。** 某行内容恰好是 `[exit code: N]` 时会显示成错误的退出标记（`tool-bash` Known Limitations）。
+
+#### C. 插件开发与配置侧
+
+1. 可调参数分散在多个插件：`bash-local` 的 `timeoutMs=120000`/`maxTimeoutMs=600000`/`maxOutputBytes=64000`、`tool-bash` 的 `enableRunInBackground`/`promoteOnTimeout`、持久工具的 `timeoutMs=300000`/`maxOutputChars=16000`，用户很难在一个地方统一"终端偏好"（默认超时、输出计划、方言、后台阈值）。
+2. 一次性工具与持久工具互斥地占据 `bash`/`pwsh` 工具名，无法在不重建整套组合的情况下"按任务类型自动切换"。
+3. `terminal_*` 工具集与 `tool-terminal` 的引导 prompt 会推荐模型优先使用一次性工具，但并没有帮助模型在"一次性 / 持久 / 交互"之间做选择。
+
+---
+
+## 2. 插件目标
+
+### 2.1 一句话目标
+
+**让 Agent 用更少、更准的调用完成终端任务；结果一次看懂；状态显式可查；可选交互能力统一入口。**
+
+### 2.2 成功标准（可验证）
+
+| 编号 | 标准 | 度量 |
+|---|---|---|
+| G1 | 一次调用完成"执行 + 状态理解" | 结果包含稳定字段：方言、cwd、退出码/信号、耗时、截断/分页信息、沙箱拒绝事实；不需要再跑 `echo $?` 或 `pwd` |
+| G2 | 状态不再靠猜 | 提供显式的终端会话/环境摘要（当前 shell 类型、cwd、已导出的关键变量名、活跃 job/终端），模型随时可查 |
+| G3 | 输出可分段阅读 | 长输出给出分页游标与"下一段"读取方式；不靠模型猜截断规则 |
+| G4 | 安全默认不妥协 | 仍然走 `ctx.shell` 的沙箱执行器与 `ctx.tools.guard`/审批机制；不绕过任何现有限制 |
+| G5 | 统一入口覆盖三类需求 | 一次性 / 持久 / 交互三类需求在模型侧有清晰的工具边界与选择指引 |
+| G6 | 用户侧可见 | Web 端提供与 Agent 终端状态对应的视图（或与现有终端面板协作），不制造第二套不可见状态 |
+| G7 | HMR 安全 | 卸载后工具、事件、定时器、服务全部释放；重新加载可再次注册 |
+
+### 2.3 非目标
+
+- 不修改 `deepseek-harness/` 源码，不改变 `ctx.shell`、`ctx.terminals`、`ctx.jobs` 等核心服务语义。
+- 不接管用户手动的右侧栏终端，不改变 `terminal-controller` 的控制权模型。
+- 不做跨 Agent 状态共享。
+- 不做命令方言翻译（`bash`↔`pwsh`）。
+- 不绕过沙箱与审批；不引入第二套进程执行器。
+
+---
+
+## 3. 解决方案
+
+### 3.1 核心思路
+
+插件作为 **Consumer 侧的编排层**：
+
+1. **Executor 适配**：通过 `ctx.shell`（`resolve(request)` + `execute(spec)`）执行一次性和后台命令，复用宿主已挂载的 `bash-sandbox`/`pwsh-sandbox` 执行器与 `ctx.shellEnv` 的 `DSH_*` 环境；通过 `ctx.terminals`（若已挂载）驱动持久/交互终端；通过 `ctx.jobs` 统一后台 job。
+2. **结果结构化**：所有终端工具返回统一的结构化结果（规范 JSON 值），并通过 `output.render` 渲染成紧凑文本；同时用 `output.presentationMeta` 提供可重放的卡片元数据（web 端可展示退出码、耗时、截断、游标），满足"宿主 presenter 纯函数"要求。
+3. **状态模型**：在插件内维护一个按 Agent（`exec.agent`）隔离的终端状态视图（只存派生事实，不复制 session log 内容）：最近一次命令的 cwd/方言、长期 shell 状态（如启用了持久后端）、未关闭的终端会话与 job 的句柄清单。会话事件只作为重建来源，遵循 DSH "session log 唯一真相"和 `ctx.sessionProjections` 优先的原则。
+4. **模型指引**：用 `ctx.systemPrompt.section()` 注册一段"终端工具选择指引"（一次性 / 持久 / 交互 / 后台），替代在每条命令的描述里重复安全条款；安全条款仍保留在工具 schema 的必要处，但更短。
+
+### 3.2 能力设计（三个层次）
+
+#### L1 结构化执行工具（默认，替代裸 `bash` 的日常用法）
+
+新增/调整一组模型侧工具（具体名称待与现有工具名共存，见 §3.4）：
+
+- `term_run`（一次性，等价于当前 `bash`/`pwsh` 但结构化）：
+  - 参数：`command`、`description`（5–10 词，active voice）、可选 `workdir`、可选 `timeout`、可选 `on_timeout: "promote" | "kill"`（默认 promote 到后台 job）、可选 `max_bytes`/`max_lines`、可选 `stdin`（小文本，避免 heredoc 样板）。
+  - 结果字段：`ok`、`exit_code`、`signal`、`timed_out`、`duration_ms`、`shell`（bash/pwsh）、`cwd`（解析后的绝对路径）、`stdout`/`stderr`（或合并流，带 `truncated: { reason, original_bytes, spill_path?, next_cursor? }`）、`sandbox: { mode, denied }`、`job_id?`。
+  - 方言由组合决定：挂载哪个执行器就暴露哪个方言（`bash` 或 `pwsh`），工具描述相应变化；不再要求模型自己猜。
+- `term_output`：读取某次被截断结果的下一段（按游标分页），不需要模型去读 spill 文件路径。
+- `term_state`：返回当前 Agent 的终端状态摘要：方言、session cwd、最近命令状态、活跃后台 job 与终端会话（ids、状态、cwd、前台进程）。只读。
+
+#### L2 持久与交互层（可选，按需打开）
+
+- 体验上的默认选择：**一次调用独立**（L1），需要跨调用状态时显式声明。V1 提供 `term_persist.ensure` 类的"首次调用自动建立持久 shell、后续调用沿用"语义，规则为：每个 Agent 一个持久 shell，任何超时/取消/exit 都明确告知"shell 已重置"，并在结果中标注 `reset: true`；交互式程序（检测到 stdin 等待）不进入持久 shell，而是引导到 `term_session`。
+- `term_session`（对 `terminal_*` 的薄封装/统一入口）：`open`/`send`/`read`/`signal`/`close`/`list` 的能力通过一个工具 + `action` 分派，减少工具数量与模型选择成本；若宿主未挂载 `ctx.terminals` 则给出结构化错误 `TERMINAL_UNAVAILABLE` 并提示安装 `terminal-bundle`。
+- 控制权语义完全沿用 `terminal-panel`：用户接管后 Agent 只能读，返回明确原因 `USER_CONTROLS`；不强改。
+
+#### L3 后台与平台感知
+
+- 后台 job 统一走 `ctx.jobs`：`term_run(on_timeout: "promote")` 在超时后自动成为 job；`term_run(background: true)` 直接返回 job id；读取/停止继续走既有 `job_output`/`job_kill`/`job_list`，不在插件内另造一套。
+- 后台 job 的内容读取通过 `job_output` 的独立游标，保证"≤1 次重复读"（见 §5 的宿主已知行为）。
+
+### 3.3 痛点 → 方案映射
+
+| 痛点 | 方案 | 说明 |
+|---|---|---|
+| A1 每次新 shell | L2 持久 shell + `term_run(persist: true)`；一次性默认保持干净 | 模型可以按需选择，无需理解两种工具的完整差异；`term_state` 显示当前模式 |
+| A2 输出靠猜 | L1 结构化结果字段 | 退出码/信号/超时/截断/沙箱拒绝均为一等字段；`render` 生成紧凑文本 |
+| A3 状态靠记 | `term_state` + 结果中的 `cwd`/`reset`/`job_id` | 状态由插件从执行结果与服务中派生，不要求模型记忆 |
+| A4 持久工具全有或全无 | 明确的 reset 语义与原因；交互式等待被检测并转给 `term_session` | 不修补未知状态，而是显式重置并告知 |
+| A5 长输出不友好 | `truncated.next_cursor` + `term_output` | 分页读取无需打开 spill 文件；仍报告 spill 路径以便用户核查全量 |
+| A6 交互门槛高 | `term_session(action)` 单一工具 + 组合指引 | 工具数量从 6 降到 1；能力不缩减（signal/close/list 等全部保留） |
+| A7 两套心智模型 | 插件统一输出模型：`job_id` 只在后台时出现，读取统一走 `job_output`；指引区说明二者关系 | 不新造 job 体系 |
+| A8 平台方言 | 按已挂载执行器决定方言；`term_state` 显示 `shell`；不翻译 | 错误提示包含当前方言与示例 |
+| A9 沙箱升级 | 沿用宿主审批；结构化结果中的 `sandbox.denied` 清楚标明"这是策略拒绝不是命令失败"，并提供最小升级建议 | 是否升级仍由用户审批决定；插件不自动提权 |
+| A10 提示词臃肿 | 台账式 `systemPrompt.section()` 指引替代重复描述；工具描述聚焦参数与返回值 | section 放在固定 order，内容随配置静态生成，保持 KV 缓存友好 |
+| B1 界面文本墙 | `presentationMeta` 结构化卡片：退出码、耗时、截断、游标；`render` 文本仍保持可读 | Web 端由现有 presenter 派生，插件不写纯视觉内容进 session log |
+| B2 两套终端 | V1 先使用 `terminal-panel` 的既有能力；L3 可提供与终端面板一致的只读状态摘要 | 是否新增可视面板在 V2 评估 |
+| B4 重放标记误解析 | 结构化字段进入 `presentationMeta`，不再依赖解析结果文本中的 `[exit code: N]` | 插件自己的结果始终带结构化退出信息 |
+| C1 配置分散 | 插件 `Config` 统一"终端偏好"：默认超时、输出上限与分页大小、后台策略偏好、指引区开关；执行器本身的 `Config` 仍以宿主为准 | 插件不覆写执行器的 `maxTimeoutMs` 等强约束，只在其允许范围内表达偏好 |
+| C2 工具名冲突 | V1 使用 `term_*` 新工具名并可选禁用/退出宿主的裸 `bash`/`pwsh`（通过 `ctx.tools.restrict()` 或组合行 `disabled`），由用户选择是否切换 | 不修改宿主源码 |
+
+### 3.4 与现有工具共存的策略
+
+- **默认共存**：插件默认只注册 `term_*` 工具；宿主的 `bash`/`pwsh`/`job_*` 保持可用。指引区告诉模型优先使用 `term_*` 完成日常命令，遇到 `term_*` 不可用时使用宿主工具。
+- **可选替换**：配置 `disableHostTools: string[]`（默认空）可调用 `ctx.tools.restrict()` 移除宿主的裸 `bash`/`pwsh`（不改变持久工具与 job 工具），让模型只看到一套入口。默认**不替换**，保持低风险。
+- **不接管**：不替换 `job_output`/`job_kill`/`job_list`，后台一体沿用；不重命名 `terminal_*`（若宿主已挂载 `tool-terminal` 与 `term_session` 同时存在，指引区优先推荐 `term_session`）。
+
+### 3.5 数据流与架构
+
+```
+模型
+  │ (term_run / term_output / term_state / term_session)
+  ▼
+GracefulTerminal 插件（Host 半）
+  ├─ TerminalService（ctx 服务：每个 Agent 的状态视图 + 配置解析）
+  ├─ Tool 注册（defineTool，结构化输出 + render + presentationMeta）
+  ├─ 终端指引 section（systemPrompt.section）
+  └─ 适配器
+       ├─ ShellAdapter   ──► ctx.shell (resolve/execute)  ──► bash-sandbox / pwsh-sandbox
+       ├─ JobAdapter     ──► ctx.jobs（promote/collect/kill 由宿主 job 工具完成）
+       └─ TerminalAdapter──► ctx.terminals (open/send/read/signal/close/list) ──► terminal-bash / terminal-panel
+```
+
+所有适配器都是"薄"的：插件不直接 spawn 进程，不持有 raw PTY；`ctx.shell`、`ctx.terminals` 的沙箱、owner 隔离、清理、错误类型完全沿用。
+
+### 3.6 会话记录与可重放性
+
+- 插件不新增 session 事件类型；工具结果本身会作为 session 记录的一部分（宿主工具结果），`presentationMeta` 作为结果元数据被保存以支持重放。
+- 不在会话记录里写入纯视觉数据；`term_state` 的输出给出的是当前派生摘要，不改变历史。
+- 长输出续读（`term_output`）返回的内容是新工具结果，不是对旧结果的修改；游标是插件内部状态（按 `session`/`agent` 维度），属于可丢弃的视图缓存，不跨重启保证。
+
+### 3.7 安全与权限
+
+- 执行路径只经 `ctx.shell`/`ctx.terminals`，因此沙箱模式（read-only / workspace-write / danger-full-access）、网络与文件控制、审批升级全部由宿主强制；插件不得绕过或复刻策略判断。
+- `term_run` 不新增提权参数；被沙箱拒绝时在结果中明确返回 `sandbox.denied` 与当前模式，并在指引区引导模型只在真实拒绝后按宿主方式申请最小升级。
+- 输出内容不写入任何提示词之外的持久存储；spill 文件由执行器管理。
+- `term_session` 控制权规则由 `terminal-panel`/`terminal_controller` 决定，插件只转述结构化错误（如 `USER_CONTROLS`）。
+
+### 3.8 配置（草拟）
+
+| 字段 | 默认 | 含义 |
+|---|---|---|
+| `defaultTimeoutMs` | 获得执行器的 `timeoutMs` 默认值（不覆盖执行器） | 仅仅作为工具描述中展示的默认值；实际上限仍由执行器裁剪 |
+| `pageSizeBytes` | 16384 | `term_output` 分页读取的单页上限（受执行器溢出上限约束） |
+| `enablePersistent` | false | 是否向模型提供持久 shell 选项 |
+| `enableSessions` | auto | `auto` = 若 `ctx.terminals` 已挂载则提供 `term_session`；`always` 要求它，否则加载失败 |
+| `guide` | true | 是否注册 system prompt 指导 section |
+| `disableHostTools` | `[]` | 要隐藏的宿主工具名（仅限 `bash`/`pwsh`） |
+
+### 3.9 与宿主工具的边界与风险
+
+| 风险 | 说明 | 应对 |
+|---|---|---|
+| 工具重复 | 模型同时看到 `bash` 与 `term_run`，可能选错或重复 | 指引区明确优先级；`term_run` 名称与描述和宿主区分；可配置隐藏宿主工具 |
+| 上下文成本 | 新增工具与 section 占用 token | 保持工具少量（V1 共 4 个）、描述精简；section 固定文本 prefix-stable |
+| 会话重放 | 新 `presentationMeta` 字段需纯函数、可重放 | `presentationMeta` 纯函数化并测试 |
+| 版本兼容 | 源码版本（0.4.0-alpha.1）与本机运行版本（0.2.2-rc.5）可能 API 细节不同 | 实现前用运行中 DSH 的 `dsh-doc` 参考核对；仅使用 `dsh-doc` 中列出的公开接口 |
+| 用户接管终端 | 用户输入后 Agent `terminal_send` 被拒 | 返回结构化原因并提示在终端栏交还控制权，不自动抢回 |
+| 后台 job 无超时 | 后台进程没有执行器超时 | 沿用 `job_kill`/owner 释放；提示模型及时清理 |
+
+### 3.10 验收与里程碑
+
+**M0 设计（本阶段）**：目录骨架、设计文档、V1 规格、实现备注。
+
+**M1 最小可用**：
+- `term_run`（一次性，结构化结果、截断游标）、`term_output`、`term_state` 三个工具；
+- 指引 section；
+- HMR 安全测试、参数校验测试、`presentationMeta` 纯函数测试；
+- 经 `plugin_manager` 安装并在新会话里用真实任务验证（构建、既有沙箱模式、截断分页、超时 promote）。
+
+**M2 持久与交互**：
+- `term_session`（基于 `ctx.terminals`；未挂载时自动不注册并给出配置说明）；
+- `enablePersistent` 下的持久 shell 封装与 reset 语义。
+
+**M3 体验打磨**：
+- 更精细的 `presentationMeta` 卡片数据（退出码、耗时、截断徽标建议）；
+- 与 `terminal-panel` 的只读状态对齐；可选的终端状态面板（评估）；
+- 配置预设（保守/标准/全量）。
+
+### 3.11 开放问题
+
+1. 工具名最终采用 `term_*` 还是 `shell_*`？（需权衡模型先验：`bash`/`shell` 先验更强，`term_*` 与宿主 `terminal_*` 区分清晰。）
+2. `term_session` 的 `action` 分派与宿主 6 个 `terminal_*` 共存时，是否需要让用户二选一隐藏？
+3. `term_state` 是否需要暴露已导出变量名（可能含敏感名称）？默认只暴露名称不含值，且需确认无密钥泄漏风险。
+4. 分页游标是否需要跨进程重启保留？V1 定位为会话内有效，重启后需要重新执行命令。
+5. 是否要将 `enablePersistent` 默认打开（让模型可自选持久模式），还是保持关闭以降低风险？
+6. 是否需要为 `term_run` 注册到 `timeout-policy`（工具级超时）而不是使用执行器的 `BASH_TIMEOUT` 路径？两者语义不同，需要确认宿主对插件工具的支持方式。

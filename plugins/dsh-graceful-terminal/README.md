@@ -1,0 +1,50 @@
+# 更优雅的终端（Graceful Terminal）
+
+> 状态：设计阶段。目录骨架与设计文档已完成；`lib/` 代码实现待开始（见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md)）。
+
+DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命令行。
+
+- 包名：`dsh-graceful-terminal`
+- 显示名：`更优雅的终端` / `Graceful terminal`
+- 规范：[工作区根规范](../../docs/DSH-插件开发规范.md)
+
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| [DESIGN.md](DESIGN.md) | 背景、DSH 终端现状与痛点分析、解决方案、能力分层、数据流、痛点映射、配置、风险、里程碑与开放问题 |
+| [V1-SPEC.md](V1-SPEC.md) | V1 工具规格：`term_run`、`term_output`、`term_state`、指引 section、Config、测试清单、实现前待核对项 |
+| [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) | 目录约定、构建方式、安装约束、实现顺序、风险 |
+
+## 快速了解
+
+**痛点**（详见 [DESIGN.md](DESIGN.md) §1.1）：
+
+- 一次性 shell 每次全新，状态不保留；持久 shell 又"全有或全无"，出错即重置。
+- 输出是原始文本，退出码、超时、截断、沙箱拒绝混在一起，模型要自己猜。
+- 会话状态（cwd、活跃 job、终端会话）只能靠模型记忆。
+- 长输出被截尾后需要模型自己找 spill 文件或猜分页。
+- 交互型终端是 6 个实验性工具，门槛高；后台 job 与终端会话两套心智模型。
+- 可调参数散落在执行器与工具包中，用户无法统一"终端偏好"。
+
+**方案**（详见 [DESIGN.md](DESIGN.md) §3）：
+
+- `term_run`：沿用宿主 `ctx.shell` 的一次性执行，但返回**结构化结果**（退出码/信号/超时/耗时/cwd/截断游标/沙箱拒绝/后台 job id）。
+- `term_output`：按游标读取被截断输出的下一页，不必打开 spill 文件。
+- `term_state`：按 Agent 隔离的终端状态摘要（方言、cwd、活跃 job 与终端会话）。
+- 指引 section：告诉模型何时用 `term_run`/`term_output`/`term_state`，如何解读非零退出与沙箱拒绝。
+- V2 计划：`term_session` 统一封装 `terminal_*`，可选持久 shell 封装。
+
+## V1 暂定工具一览
+
+| 工具 | 说明 |
+|---|---|
+| `term_run` | 执行一条命令，返回结构化结果；支持 `workdir`、`timeout`、`on_timeout`（`promote`/`kill`）、`max_bytes`、`stdin` |
+| `term_output` | 用 `cursor` 续读截断输出的一页 |
+| `term_state` | 返回当前 Agent 的 shell 方言、session cwd、后台 job、终端会话摘要 |
+
+## 已知限制（设计阶段）
+
+- 尚无 `lib/index.js` 产物，当前包还不能被安装运行；`package.json` 的 `main`/`exports` 已指向 `lib/index.js`。
+- 公开 API 以运行中 DSH 的 `dsh-doc` 参考为准；源码参考版本为 0.4.0-alpha.1，本机 Desktop 为 0.2.2-rc.5，实现前需核对 7 项接口（见 [V1-SPEC.md](V1-SPEC.md) §9）。
+- 不修改宿主的沙箱、审批、`ctx.shell`/`ctx.terminals`/`ctx.jobs` 语义，也不接管用户手动终端。

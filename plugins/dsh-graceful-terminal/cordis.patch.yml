@@ -1,0 +1,6 @@
+# dsh-graceful-terminal bundle patch：一行装配进 profile。
+#
+# 设计阶段：lib/index.js 尚未产出，首次安装前先完成构建（见 IMPLEMENTATION-NOTES.md）。
+- insert:
+    - id: graceful-terminal
+      name: dsh-graceful-terminal
