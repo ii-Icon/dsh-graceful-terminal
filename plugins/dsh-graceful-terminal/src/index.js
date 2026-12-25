@@ -9,6 +9,7 @@
 
 import { Config, resolveConfig } from './config.js';
 import { PageStore } from './pages.js';
+import { createPersistentRegistry } from './persistent.js';
 import { createSessionTool } from './sessions.js';
 import { createOutputTool, createRunTool, createStateTool } from './tools.js';
 
@@ -31,7 +32,7 @@ export const GUIDE_TEXT = [
   'A truncated term_run stream has a cursor; call term_output with it to read the next page.',
   'Call term_state for session cwd, jobs, terminal sessions, or DSH environment variable names.',
   'A timed-out run is promoted to a job id; follow it with job_output and job_kill.',
-  'For interactive programs, REPLs, or state that must survive across calls, use term_session.',
+  'For interactive programs or REPLs use term_session; term_run with persist: true keeps cd and exported variables across calls.',
 ].join('\n');
 
 /** Prompt section placement: just after the host shell tool guidance. */
@@ -71,11 +72,20 @@ export function apply(ctx, rawConfig) {
     ctx.logger?.info('graceful-terminal: systemPrompt service is not loaded; prompt guidance is skipped');
   }
 
+  // Persistent shell (L2): one PTY-backed shell per agent, kept only when the
+  // operator turns it on; every timeout, cancellation, or shell exit resets it.
+  const persistent = config.enablePersistent === true
+    ? createPersistentRegistry(ctx, { config, dialect: ctx.get('shell')?.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash') })
+    : undefined;
+  if (persistent !== undefined) {
+    ctx.effect(() => () => { void persistent.dispose(); });
+  }
+
   // Tools registered on the plugin scope are inherited by every agent.
   const tools = [
-    createRunTool({ ctx, config, pages }),
+    createRunTool({ ctx, config, pages, persistent }),
     createOutputTool({ ctx, config, pages }),
-    createStateTool({ ctx, config, pages }),
+    createStateTool({ ctx, config, pages, persistent }),
   ];
   // `term_session` wraps the optional host terminal service. "auto" provides
   // it only when the composition mounts that service; "always" requires it

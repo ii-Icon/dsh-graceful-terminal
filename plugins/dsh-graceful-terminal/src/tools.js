@@ -65,6 +65,14 @@ export function validateRunArgs(args, escalationTargets = []) {
   if (record.run_in_background !== undefined && typeof record.run_in_background !== 'boolean') {
     violations.push('$.run_in_background: expected a boolean');
   }
+  if (record.persist !== undefined && typeof record.persist !== 'boolean') {
+    violations.push('$.persist: expected a boolean');
+  }
+  if (record.persist === true) {
+    if (record.run_in_background === true) violations.push('$.persist: not allowed with run_in_background');
+    if (language !== 'shell') violations.push('$.persist: only allowed when language is shell');
+    if (record.stdin !== undefined) violations.push('$.stdin: not allowed when persist is true');
+  }
   if (record.sandbox_permissions === undefined) {
     if (record.justification !== undefined) {
       violations.push('$.justification: only valid together with sandbox_permissions');
@@ -95,6 +103,7 @@ export function validateRunArgs(args, escalationTargets = []) {
       on_timeout: record.on_timeout,
       max_bytes: record.max_bytes,
       run_in_background: record.run_in_background === true,
+      persist: record.persist === true,
       sandbox_permissions: record.sandbox_permissions,
       justification: record.justification,
     },
@@ -114,6 +123,7 @@ const RUN_ARG_KEYS = new Set([
   'run_in_background',
   'sandbox_permissions',
   'justification',
+  'persist',
 ]);
 
 /**
@@ -228,6 +238,9 @@ const RUN_RESULT_SCHEMA = {
         stderr: OUTPUT_CHUNK_SCHEMA,
         sandbox: SANDBOX_SCHEMA,
         note: { type: 'string' },
+        persistent: { type: 'boolean' },
+        reset: { type: 'boolean' },
+        reset_reason: { type: 'string' },
       },
     },
     {
@@ -305,6 +318,10 @@ const RUN_PARAMETERS = {
       type: 'boolean',
       description: 'Start as a background job and return its job id immediately.',
     },
+    persist: {
+      type: 'boolean',
+      description: 'Run in the persistent shell for this agent: state such as cd and exported variables persists across calls; timeout, abort, or shell exit resets it and reports reset: true.',
+    },
   },
 };
 
@@ -328,13 +345,11 @@ const ESCALATION_PARAMETERS = {
  * @param {boolean} escalation whether escalation fields are available.
  * @returns {object} raw JSON Schema for the tool parameters.
  */
-export function runParameters(escalation) {
-  return {
-    ...RUN_PARAMETERS,
-    properties: escalation === true
-      ? { ...RUN_PARAMETERS.properties, ...ESCALATION_PARAMETERS }
-      : { ...RUN_PARAMETERS.properties },
-  };
+export function runParameters(escalation, persistent = false) {
+  const properties = { ...RUN_PARAMETERS.properties };
+  if (persistent !== true) delete properties.persist;
+  if (escalation === true) Object.assign(properties, ESCALATION_PARAMETERS);
+  return { ...RUN_PARAMETERS, properties };
 }
 
 /**
@@ -343,14 +358,15 @@ export function runParameters(escalation) {
  * @returns {object} registry-ready tool definition.
  */
 export function createRunTool(options) {
-  const { ctx, config, pages } = options;
+  const { ctx, config, pages, persistent } = options;
   const shell = ctx.get('shell');
   const escalation = escalationAvailable(shell) ? [...ESCALATION_TARGETS] : [];
+  const persistAvailable = persistent !== undefined;
   return {
     name: 'term_run',
     description:
       'Run a shell command or an inline python/node script. Returns structured ok, exit code, signal, timeout/kill flags, duration, cwd, paged stdout/stderr chunks, and sandbox denial facts.',
-    parameters: runParameters(escalation.length > 0),
+    parameters: runParameters(escalation.length > 0, persistAvailable),
     output: {
       schema: RUN_RESULT_SCHEMA,
       render: (_args, value) => [{ type: 'text', text: renderRunResult(value, { escalationAdvertised: escalation.length > 0 }) }],
@@ -361,7 +377,7 @@ export function createRunTool(options) {
     async execute(args, exec) {
       const { args: parsed, violations } = validateRunArgs(args, escalation);
       if (parsed === undefined) throw new ToolArgsError(violations);
-      return runTerm(ctx, config, pages, parsed, exec);
+      return runTerm(ctx, config, pages, parsed, exec, persistent);
     },
   };
 }
@@ -392,6 +408,8 @@ export function presentMeta(value, escalationAdvertised = false) {
     stderr: { bytes: value.stderr?.bytes ?? 0, truncated: value.stderr?.truncated ?? false },
     ...(value.sandbox !== undefined ? { sandbox_denied: value.sandbox.denied === true } : {}),
     ...(value.job_id !== undefined ? { job_id: value.job_id } : {}),
+    ...(value.persistent !== undefined ? { persistent: value.persistent === true } : {}),
+    ...(value.reset !== undefined ? { reset: value.reset === true } : {}),
     ...(escalationAdvertised === true ? { escalation_available: true } : {}),
   };
 }
@@ -403,9 +421,10 @@ export function presentMeta(value, escalationAdvertised = false) {
  * @param {PageStore} pages page store.
  * @param {object} args validated arguments.
  * @param {object} exec tool execution context.
+ * @param {object} [persistent] persistent shell registry (L2), when enabled.
  * @returns {Promise<object>} canonical TermRunResult.
  */
-async function runTerm(ctx, config, pages, args, exec) {
+async function runTerm(ctx, config, pages, args, exec, persistent) {
   const shell = ctx.get('shell');
   if (shell === undefined) {
     throw new ToolContextUnavailableError('term_run requires the shell executor service (load @deepseek-ai/dsh-shell in this composition)');
@@ -437,6 +456,23 @@ async function runTerm(ctx, config, pages, args, exec) {
   const language = args.language;
   const timeoutMs = Math.min(args.timeout ?? config.defaultTimeoutMs, config.maxTimeoutMs);
   const maxBytes = args.max_bytes ?? config.pageSizeBytes;
+  if (args.persist === true) {
+    if (persistent === undefined) {
+      throw new ToolArgsError(['$.persist: persistent shell is not enabled; set enablePersistent: true in the dsh-graceful-terminal config']);
+    }
+    if (exec.agent === undefined) throw new ToolContextUnavailableError('persist requires an owning agent session');
+    const cwd = resolveWorkdir(args.workdir, await ensureSessionCwd(ctx, exec)) ?? undefined;
+    const persistentResult = await persistent.run(exec.agent, args.command ?? '', { timeoutMs, cwd, signal: exec.signal }, exec);
+    const stdout = persistentResult.stdout.length === 0
+      ? emptyChunk()
+      : pages.add(persistentResult.stdout, { maxBytes, spillPath: null });
+    return {
+      ...persistentResult,
+      stdout,
+      stderr: emptyChunk(),
+      ...(approvedPolicy !== undefined ? { sandbox: { mode: approvedPolicy.mode, denied: false } } : {}),
+    };
+  }
   if (timeoutMs <= 0) throw new ToolArgsError([`$.timeout: must be a positive number, got ${JSON.stringify(args.timeout)}`]);
   const sessionCwd = await ensureSessionCwd(ctx, exec);
   const shellDialect = shell.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash');
@@ -817,7 +853,7 @@ export function createOutputTool(options) {
  * @returns {object} registry-ready tool definition.
  */
 export function createStateTool(options) {
-  const { ctx } = options;
+  const { ctx, config, persistent } = options;
   return {
     name: 'term_state',
     description: 'Show what the session knows about its terminal environment: shell dialect, session cwd, background jobs, terminal sessions, and DSH/session environment variable names (names only, never values).',
@@ -827,10 +863,32 @@ export function createStateTool(options) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['shell', 'session_cwd', 'jobs', 'terminals', 'env', 'notes'],
+        required: ['shell', 'session_cwd', 'persistent', 'jobs', 'terminals', 'env', 'notes'],
         properties: {
           shell: { oneOf: [{ type: 'string' }, { type: 'null' }] },
           session_cwd: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          persistent: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['enabled', 'shell'],
+            properties: {
+              enabled: { type: 'boolean' },
+              shell: {
+                oneOf: [{ type: 'string' },
+                {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['session_id', 'cwd'],
+                  properties: {
+                    session_id: { type: 'string' },
+                    cwd: { type: 'string' },
+                  },
+                },
+                { type: 'null' },
+                ],
+              },
+            },
+          },
           jobs: {
             type: 'array',
             items: {
@@ -950,9 +1008,12 @@ export function createStateTool(options) {
       const session = typeof exec.agent?.session === 'object' && exec.agent.session !== null
         ? ['DSH_SESSION_ID']
         : [];
+      const persistentEnabled = config?.enablePersistent === true && persistent !== undefined;
+      const persistentShell = persistentEnabled && agent !== undefined ? persistent.state(agent) ?? null : null;
       return {
         shell: shell?.program?.dialect ?? shell?.sandboxMode ?? null,
         session_cwd: sessionCwd,
+        persistent: { enabled: persistentEnabled, shell: persistentShell },
         jobs,
         terminals,
         env: { dsh, session },

@@ -43,6 +43,8 @@ export function outcomeLines(result, options = {}) {
   if (result.kind === 'promoted') {
     lines.push(`still running; moved to background job ${result.job_id}`);
   }
+  if (result.persistent === true) lines.push('persistent shell');
+  if (result.reset === true) lines.push('shell reset: ' + (result.reset_reason ?? 'persistent shell was reset') + ' — the next persist call starts fresh');
   if (result.sandbox?.denied) {
     lines.push(`sandbox: file access denied under ${result.sandbox.mode} mode`);
     if (options.escalationAdvertised === true) lines.push(escalationHintMarker());
@@ -101,6 +103,10 @@ export function renderOutputPage(page) {
  */
 export function renderState(value) {
   const lines = [`shell: ${value.shell ?? '(none)'}`, `session cwd: ${value.session_cwd ?? '(none)'}`];
+  if (value.persistent !== undefined) {
+    const shellText = value.persistent.shell === null ? '(none)' : value.persistent.shell.session_id + ' cwd ' + value.persistent.shell.cwd;
+    lines.push('persistent shell: ' + (value.persistent.enabled ? 'enabled' : 'disabled') + '; ' + shellText);
+  }
   lines.push(`jobs: ${value.jobs.length === 0 ? '(none)' : ''}`);
   for (const job of value.jobs) {
     lines.push(`- ${job.job_id} [${job.kind}] ${job.status}${job.detail ? ` (${job.detail})` : ''}`);
@@ -174,6 +180,8 @@ function terminalOutput(text, value) {
   if (value.exit_code !== null && value.exit_code !== undefined) strip.add(`exit code ${value.exit_code}`);
   if (value.signal) strip.add(`signal ${value.signal}`);
   strip.add(`${value.duration_ms}ms`);
+  if (value.persistent === true) strip.add('persistent shell');
+  if (value.reset === true) strip.add('shell reset: ' + (value.reset_reason ?? 'persistent shell was reset') + ' — the next persist call starts fresh');
   return lines.filter((line) => !strip.has(line)).join('\n');
 }
 

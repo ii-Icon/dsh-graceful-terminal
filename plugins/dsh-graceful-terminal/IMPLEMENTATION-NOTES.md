@@ -2,9 +2,9 @@
 
 ## 1. 当前阶段与状态
 
-- 阶段：**V1 已实现**（纯 ESM JavaScript，无构建依赖）。源码在 `src/`，构建产物在 `lib/`（由 `scripts/build.mjs` 从 `src/` 复制生成，已加入 `.gitignore`）。
+- 阶段：**V1 已实现**（纯 ESM JavaScript，无构建依赖），并已实现 V2 `term_session`、A9 同轮升级与 L2 持久 shell（`enablePersistent`，默认关闭）。源码在 `src/`，构建产物在 `lib/`（由 `scripts/build.mjs` 从 `src/` 复制生成，已加入 `.gitignore`）。
 - 构建方式：`node scripts/build.mjs`（等价于 `npm run build`）把 `src/` 复制到 `lib/`；不依赖 TypeScript、tsdown 或任何 `@deepseek-ai/*` 宿主包。原因：本机 Desktop 0.2.2-rc.5 的 profile `node_modules` 里没有 `@deepseek-ai/dsh-*` 运行期包（只有第三方插件和 `cosmokit`/`schemastery` 等），第三方插件运行期 `import` 宿主包会模块解析失败。
-- 测试：`node --test "tests/*.test.js"`（`npm test`），72 个用例覆盖配置校验、参数校验（含升级参数成对/枚举/空 justification 规则）、UTF-8 分页游标、渲染与展示（含升级提示与 `escalation_available` 元数据）、插件注册与默认隐藏、后台 job / promote / abort / 回退、脚本免落盘与解释器探针、升级审批编排（批准/拒绝/取消/不可用/非更宽/同模式免审批/名额占满降级下的批准策略透传）、`term_session`（参数校验、六个 action 分派、cwd 拼接、错误映射、渲染与卡片），以及 Client 模块（`tests/client.test.js`：模块协议、slot/locale 注册、无 import、字典键集合、终端卡片渲染结构）。另有 `scratch/hostvalidate/check.mjs` 用 0.2.2 宿主的 `assertSupportedJsonSchema` / `validateJsonSchemaValue` 校验四个工具的输出 schema 与实际输出（全部通过）。
+- 测试：`node --test "tests/*.test.js"`（`npm test`），82 个用例覆盖配置校验、参数校验（含升级参数成对/枚举/空 justification 规则）、UTF-8 分页游标、渲染与展示（含升级提示与 `escalation_available` 元数据）、插件注册与默认隐藏、后台 job / promote / abort / 回退、脚本免落盘与解释器探针、升级审批编排（批准/拒绝/取消/不可用/非更宽/同模式免审批/名额占满降级下的批准策略透传）、`term_session`（参数校验、六个 action 分派、cwd 拼接、错误映射、渲染与卡片）、L2 持久 shell（`tests/persistent.test.js`：marker 包裹与解析、scrollback 翻页、每 Agent 串行与状态保留、超时/取消/send 失败/退出四类 reset、交互提示保留 shell、持久参数校验与 `term_state` 输出、结果渲染），以及 Client 模块（`tests/client.test.js`：模块协议、slot/locale 注册、无 import、字典键集合、终端卡片渲染结构）。另有 `scratch/hostvalidate/check.mjs` 用 0.2.2 宿主的 `assertSupportedJsonSchema` / `validateJsonSchemaValue` 校验四个工具的输出 schema 与实际输出（全部通过，含 `term_state` 的 `persistent` 字段）。
 - 已按设计评审确定：工具名统一 `term_*`；`disableHostTools` 默认 `["bash", "pwsh"]`（默认隐藏宿主一次性工具）；`term_state` 列出环境变量名而不列出值；`term_run` 支持 `language: "python" | "node"` + `script` 免落盘执行。
 - 其余设计问题已按推荐定稿（见 [DESIGN.md](DESIGN.md) §3.11）：`term_session` 与宿主 `terminal_*` 默认共存（指引优先推荐 `term_session`）；分页游标仅会话内有效；`enablePersistent` 默认保持 `false`；`term_run` 不注册 `timeout-policy`，由执行器与 `on_timeout` 控制；V1 只支持 `script` 经 `stdin` 执行，不提供 `inputs`/`files` 参数。
 
@@ -34,6 +34,7 @@ plugins/dsh-graceful-terminal/
 │  ├─ runtime.js         # python / node 解释器解析与 `--version` 探针
 │  ├─ jobs.js            # attached job 封装（start / wait / promote / stop）
 │  ├─ sessions.js        # term_session：对宿主 terminals 服务的单工具 action 封装
+│  ├─ persistent.js      # L2 持久 shell：每 Agent 一个终端会话、marker 包裹与 reset 语义
 │  └─ tools.js           # term_run / term_output / term_state
 ├─ lib/                  # 构建产物（git 忽略）
 ├─ tests/                # node:test 单元测试
@@ -91,6 +92,8 @@ plugins/dsh-graceful-terminal/
 - **并发名额占满与升级的组合**：`on_timeout: "promote"` 前景因 `JOB_LIMIT_REACHED` 降级 `runPlain(on_timeout:'kill')` 时，已批准的 `sandboxPolicy` 仍随请求下发（`shell.calls[0].sandboxPolicy.mode` 为批准模式），结果保留该模式的 `sandbox` 事实并附降级 note（单测覆盖）。
 
 - **沙箱升级（A9）**：参数、审批顺序、拒绝提示与元数据见 §7「`sandbox_permissions` / `justification`（A9 同轮升级）」。审批结果仅对本次调用生效，不改会话常驻策略；不修改宿主 `approval`/`sandboxPolicy`/`shell` 服务语义。
+- **L2 持久 shell（A1/A4）**：`enablePersistent: true`（默认 `false`）时，`apply` 创建 `createPersistentRegistry`（`src/persistent.js`）并把 `persistent` 传给 `term_run`/`term_state`；`term_run` 参数 schema 此时才声明 `persist: boolean`（未启用时传入报 `$.persist: persistent shell is not enabled; set enablePersistent: true in the dsh-graceful-terminal config`）。`persist: true` 仅允许 `language: "shell"` 的前景调用（与 `run_in_background`/`stdin`/`script` 互斥）。每个 Agent 一个持久 shell：经 `ctx.get('terminals')` 的 `shell` 后端 `spawn`，初始化 `stty -echo; set +H`；每次调用先发一次空写清掉旧 marker，再以随机 marker 包裹命令（bash `eval --` + `printf`，pwsh `& { }` + `$LASTEXITCODE`），从 `terminals.read` 的 scrollback 取 marker 之间的输出与退出码；命令串行执行（每 Agent 一条队列）。任何超时、取消、send 失败、shell 退出都会 `terminals.kill` 并删记录，结果带 `persistent: true`、`reset: true`、`reset_reason` 与 `note`（下一次 `persist` 调用重新从 workspace 开始）；命令停在交互提示（`waitReason: "stdin_read"` 且无 end marker，先等 25ms 再看一次 marker）时保留 shell、返回已打印内容并附 `note` 指引改用 `term_session`。`term_state` 输出新增 `persistent: { enabled, shell: { session_id, cwd } | null }`，并在文本中给出 `persistent shell: enabled|disabled; …`。结果 schema 的前景分支新增 `persistent`/`reset`/`reset_reason`，`presentationMeta` 同步输出 `persistent`/`reset`；渲染在首行区显示 `persistent shell` 与 `shell reset: … — the next persist call starts fresh`。当前 Desktop 0.2.2 组合未挂载 `ctx.terminals`，真实会话不可用，由 `tests/persistent.test.js`（10 个用例，假终端）与宿主校验器覆盖；持久 shell 的已声明变量名未在 `term_state` 单独列出。
+
 - **风险**：当前审批策略为 `never` 时 `approval.request` 没有真实交互通道，升级请求只会得到 `unavailable` 并以 `SANDBOX_ESCALATION_UNAVAILABLE` 失败、不启动进程；用户切换到需要审批的模式后，模型在拒绝结果里看到提示行才会发起带 `sandbox_permissions` + `justification` 的重试（是否重试由模型决定，插件不会自动重试）。升级路径只由 mock 单测覆盖（批准/拒绝/取消/不可用/非更宽/同模式/缺 justification）。
 
 ## 8. 真实宿主验证记录（Desktop 0.2.2-rc.5）
@@ -110,6 +113,7 @@ plugins/dsh-graceful-terminal/
   - 升级路径：本轮加了 `sandbox_permissions`/`justification` 参数与同轮升级提示（见 §7），但当前会话的审批策略为 `never`，没有真实审批通道，未在真实会话中完成一次用户批准/拒绝流程；审批编排由 5 个 mock 单测覆盖（批准、拒绝、取消、不可用、非更宽模式、同模式免审批、缺 justification）。重新加载插件（`remove_bundle` → `install_bundle`）后 `term_run` 冒烟 `ok/exit 0`，59 个单测与宿主 schema 校验全部通过。
   - Client 半（`client.js`）：已随插件重载（`remove_bundle` → `install_bundle` 成功、`warnings: []`）；Web GUI 需认证，无法用 HTTP 直接确认模块被浏览器加载，**真实浏览器渲染（终端卡片、明暗主题、窄屏）未目视验证**，仅由 `tests/client.test.js` 用假 React 校验模块协议、slot/locale 注册、字典键集合与终端卡片结构（72 个单测全部通过）。
   - `term_session`（V2）：0.2.2 Desktop 组合未挂载 `ctx.terminals`，重载后工具表不出现 `term_session`（`enableSessions: "auto"`）；6 个 action 的参数校验、输出 schema 与错误映射由 `tests/sessions.test.js`（8 个用例）与 `scratch/hostvalidate/check.mjs` 的假终端服务覆盖，未对真实 PTY 做端到端验证。
+  - L2 持久 shell：同样依赖 `ctx.terminals`，当前 Desktop 组合未挂载，且 `enablePersistent` 默认 `false`；未在真实会话中开启或验证，由 `tests/persistent.test.js`（10 个用例，假终端）与宿主校验器覆盖 `term_state` 的 `persistent` 字段。开启方式：在 profile 的插件配置里设 `enablePersistent: true` 并挂载 `@deepseek-ai/dsh-terminal` 与 `shell` 后端（或 `dsh-experimental-terminal-bundle` 组合）后重启会话。
 
 ## 9. 风险与待定
 

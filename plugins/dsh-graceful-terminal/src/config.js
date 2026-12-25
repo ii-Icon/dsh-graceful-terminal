@@ -8,7 +8,7 @@
 
 const TOOL_NAME = /^[a-z][a-z0-9_]*$/;
 
-/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never' }>} */
+/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean }>} */
 export const DEFAULT_CONFIG = Object.freeze({
   defaultTimeoutMs: 120000,
   maxTimeoutMs: 600000,
@@ -19,6 +19,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   nodePath: undefined,
   pumpIntervalMs: 250,
   enableSessions: 'auto',
+  enablePersistent: false,
 });
 
 /**
@@ -71,6 +72,10 @@ export function resolveConfig(raw) {
   if (enableSessions !== 'auto' && enableSessions !== 'always' && enableSessions !== 'never') {
     throw new Error(`dsh-graceful-terminal: enableSessions must be "auto", "always", or "never", got ${JSON.stringify(enableSessions)}`);
   }
+  const enablePersistent = input.enablePersistent ?? DEFAULT_CONFIG.enablePersistent;
+  if (typeof enablePersistent !== 'boolean') {
+    throw new Error(`dsh-graceful-terminal: enablePersistent must be a boolean, got ${JSON.stringify(enablePersistent)}`);
+  }
   return {
     defaultTimeoutMs,
     maxTimeoutMs,
@@ -81,6 +86,7 @@ export function resolveConfig(raw) {
     nodePath: pickOptionalPath('nodePath'),
     pumpIntervalMs: pickNumber('pumpIntervalMs', 10, true),
     enableSessions,
+    enablePersistent,
   };
 }
 

@@ -1,0 +1,546 @@
+/**
+ * L2 persistent shell: one interactive shell per agent that keeps state
+ * (working directory, exported variables) across `term_run(persist: true)`
+ * calls. Commands are sent to the host terminal service (`ctx.terminals`) as
+ * marker-delimited writes; the marker records the exit status, and the
+ * terminal scrollback is captured between markers. Any timeout, abort, send
+ * failure, or shell exit resets the shell and says so in the result
+ * (`reset: true`, `reset_reason`), so the model never assumes state survived.
+ * A command that stops at an interactive prompt returns what was printed so
+ * far and points the model at `term_session`; the shell itself is kept.
+ * @module dsh-graceful-terminal/persistent
+ */
+
+import { randomUUID } from 'node:crypto';
+
+import { HarnessError, ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from './errors.js';
+import { mapTerminalError } from './sessions.js';
+
+const POLL_INTERVAL_MS = 25;
+const SCROLLBACK_PAGE_LINES = 1000;
+
+/** Message appended whenever the persistent shell is discarded. */
+export const RESET_MESSAGE = 'The persistent shell was reset; the next persist call starts from the workspace with a fresh current directory and environment.';
+
+const INTERACTIVE_NOTE = 'the command stopped at an interactive prompt (stdin read); the shell is still running with the program waiting — use term_session for interactive programs, or send input to finish';
+
+/** The host may report a normal command as idle (stdin_read) before its output arrives; wait this long for the markers before treating the wait as an interactive prompt. */
+const INTERACTIVE_GRACE_MS = 250;
+
+/**
+ * Unique start/end markers for one command. The exit status is printed right
+ * after the end marker so it cannot be confused with command output.
+ * @returns {{ start: string, end: string }} markers.
+ */
+export function markers() {
+  const nonce = randomUUID();
+  return {
+    start: `__DSH_GRACEFUL_START_${nonce}__`,
+    end: `__DSH_GRACEFUL_END_${nonce}:`,
+  };
+}
+
+/**
+ * Quote one string for a POSIX shell (bash/sh), supporting newlines.
+ * @param {string} value raw text.
+ * @returns {string} single-quoted shell word.
+ */
+export function quoteForBash(value) {
+  return `$'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\r', '\\r').replaceAll('\n', '\\n')}'`;
+}
+
+/**
+ * Quote one string for a PowerShell single-quoted literal.
+ * @param {string} value raw text.
+ * @returns {string} quoted literal.
+ */
+function quoteForPwsh(value) {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+/**
+ * Wrap a command so its output is bracketed by the markers and its exit
+ * status is printed after the end marker.
+ * @param {string} command shell command.
+ * @param {{ start: string, end: string }} marker markers.
+ * @param {'bash' | 'pwsh'} dialect shell dialect of the persistent shell.
+ * @returns {string} the command line to send.
+ */
+export function wrapPersistentCommand(command, marker, dialect) {
+  if (dialect === 'pwsh') {
+    return `Write-Output ${quoteForPwsh(marker.start)}; & { ${command} }; $__dsh_graceful_status = $LASTEXITCODE; Write-Output (${quoteForPwsh(marker.end)} + $__dsh_graceful_status)`;
+  }
+  return `printf '%s\\n' ${quoteForBash(marker.start)}; eval -- ${quoteForBash(command)}; __dsh_graceful_status=$?; printf '%s%s\\n' ${quoteForBash(marker.end)} "$__dsh_graceful_status"`;
+}
+
+/**
+ * Extract the captured output and exit status between markers.
+ * @param {string} text retained scrollback.
+ * @param {{ start: string, end: string }} marker markers.
+ * @returns {{ text: string, incomplete: boolean, exitCode: number } | undefined} capture, or undefined when the end marker is missing.
+ */
+export function commandOutput(text, marker) {
+  const end = text.lastIndexOf(marker.end);
+  if (end < 0) return undefined;
+  const status = /^(\d+)\r?\n?/.exec(text.slice(end + marker.end.length))?.[1];
+  if (status === undefined) return undefined;
+  const startMarker = text.lastIndexOf(marker.start, end);
+  const start = startMarker < 0 ? 0 : startMarker + marker.start.length;
+  const body = text.slice(start, end).replace(/^\r?\n/, '');
+  return {
+    text: body.replace(/(?:\r?\n)+$/, ''),
+    incomplete: startMarker < 0,
+    exitCode: Number(status),
+  };
+}
+
+/**
+ * Extract whatever was printed between the start marker and the end of the
+ * retained scrollback, for runs that did not reach the end marker.
+ * @param {string} text retained scrollback.
+ * @param {{ start: string, end: string }} marker markers.
+ * @param {string} fallback incremental output when the start marker was dropped.
+ * @param {boolean} [fallbackTruncated] whether the incremental output is incomplete.
+ * @returns {{ text: string, incomplete: boolean }} partial capture.
+ */
+export function partialOutput(text, marker, fallback, fallbackTruncated = false) {
+  const startMarker = text.lastIndexOf(marker.start);
+  if (startMarker >= 0) {
+    const rest = text.slice(startMarker + marker.start.length).replace(/^\r?\n/, '');
+    const endMarker = rest.lastIndexOf(marker.end);
+    const body = endMarker < 0 ? rest : rest.slice(0, endMarker);
+    return { text: body.replace(/(?:\r?\n)+$/, ''), incomplete: false };
+  }
+  const fallbackStart = fallback.lastIndexOf(marker.start);
+  const afterStart = fallbackStart < 0 ? fallback : fallback.slice(fallbackStart + marker.start.length).replace(/^\r?\n/, '');
+  const fallbackEnd = afterStart.lastIndexOf(marker.end);
+  return {
+    text: (fallbackEnd < 0 ? afterStart : afterStart.slice(0, fallbackEnd)).replace(/(?:\r?\n)+$/, ''),
+    incomplete: fallbackTruncated || fallbackStart < 0,
+  };
+}
+
+/**
+ * Read all retained scrollback pages of one session, oldest first.
+ * @param {object} terminals host terminal service.
+ * @param {object} owner agent.
+ * @param {string} id session id.
+ * @param {object} [latest] already-read newest page.
+ * @returns {{ text: string, truncated: boolean }} scrollback text.
+ */
+export function retainedScrollback(terminals, owner, id, latest) {
+  const first = latest ?? terminals.read(owner, id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+  const pages = first.text.length === 0 ? [] : [first.text];
+  let lineBegin = first.lineBegin;
+  let truncated = first.truncated === true;
+  while (lineBegin > 1) {
+    const page = terminals.read(owner, id, { offset: lineBegin - 1, count: SCROLLBACK_PAGE_LINES });
+    truncated ||= page.truncated === true;
+    if (page.text.length > 0) pages.unshift(page.text);
+    if (page.text.length === 0 || page.lineBegin >= lineBegin) break;
+    lineBegin = page.lineBegin;
+  }
+  return { text: pages.join('\n'), truncated };
+}
+
+/**
+ * Wait for one poll interval.
+ * @param {number} ms interval.
+ * @returns {Promise<void>} resolves after the interval.
+ */
+function pause(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/**
+ * Owner-scoped registry of persistent shells. One shell per agent; commands
+ * on the same agent are serialized. Disposal closes every live shell through
+ * the host terminal service.
+ * @param {object} ctx plugin context.
+ * @param {object} options registry inputs.
+ * @param {object} options.config resolved configuration.
+ * @param {'bash' | 'pwsh'} options.dialect shell dialect of the persistent shell.
+ * @returns {{ run: (owner: object, command: string, request: { timeoutMs: number, cwd?: string, signal?: AbortSignal }, exec: object) => Promise<object>, state: (owner: object) => object | undefined, reset: (owner: object, reason: string) => Promise<void>, dispose: () => Promise<void> }} registry.
+ */
+export function createPersistentRegistry(ctx, { config, dialect }) {
+  /** @type {Map<object, { id: string, cwd: string, resetReason: string | null, busy: boolean }>} */
+  const shells = new Map();
+  /** @type {Map<object, Promise<unknown>>} */
+  const queues = new Map();
+  let disposed = false;
+
+  const close = async (owner, id, reason) => {
+    const terminals = ctx.get('terminals');
+    if (terminals === undefined) return;
+    try {
+      await terminals.kill(owner, id, reason);
+    } catch (error) {
+      // The shell may already be gone; reset semantics do not depend on the
+      // close outcome, so a close failure is logged and the record is dropped.
+      ctx.logger?.info(`graceful-terminal: could not close persistent shell ${id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const reset = async (owner, reason) => {
+    const record = shells.get(owner);
+    if (record === undefined) return;
+    shells.delete(owner);
+    await close(owner, record.id, reason);
+  };
+
+  const spawn = async (owner, cwd, signal) => {
+    const terminals = ctx.get('terminals');
+    if (terminals === undefined) {
+      throw new ToolContextUnavailableError('persistent shell requires the host terminal service (ctx.terminals); mount @deepseek-ai/dsh-terminal and a shell backend, or use term_run without persist');
+    }
+    if (terminals.listBackends !== undefined && !terminals.listBackends().includes('shell')) {
+      throw new ToolContextUnavailableError('persistent shell requires a registered "shell" terminal backend; mount one or use term_run without persist');
+    }
+    let spawned;
+    try {
+      spawned = await terminals.spawn(owner, { type: 'shell', ...(cwd !== undefined ? { cwd } : {}) }, signal);
+    } catch (error) {
+      throw mapTerminalError(error);
+    }
+    if (spawned.status?.kind === 'exited') {
+      await close(owner, spawned.sessionId, 'persistent shell exited during startup');
+      throw new HarnessError('persistent shell exited during startup', 'PERSISTENT_SHELL_START_FAILED');
+    }
+    // Turn off echo and history expansion so the echoed command line does not
+    // repeat in the captured output and `!` history expansion does not alter it.
+    try {
+      const init = terminals.startSend(owner, spawned.sessionId, { text: 'stty -echo; set +H', submit: true, signal });
+      const initResult = await init.done;
+      if (initResult.sessionStatus?.kind === 'exited' || initResult.waitReason === 'timeout') {
+        throw new HarnessError('persistent shell did not accept initialization', 'PERSISTENT_SHELL_START_FAILED');
+      }
+    } catch (error) {
+      await close(owner, spawned.sessionId, 'persistent shell initialization failed');
+      throw mapTerminalError(error);
+    }
+    shells.set(owner, { id: spawned.sessionId, cwd: spawned.cwd ?? cwd ?? '', resetReason: null, busy: false });
+    return shells.get(owner);
+  };
+
+  const ensure = async (owner, cwd, signal) => {
+    const existing = shells.get(owner);
+    if (existing !== undefined) {
+      const terminals = ctx.get('terminals');
+      const listed = terminals?.list?.(owner)?.find((session) => session.sessionId === existing.id);
+      if (listed === undefined || listed.status?.kind !== 'exited') return existing;
+      // The shell exited between calls; drop it and start fresh.
+      shells.delete(owner);
+    }
+    return spawn(owner, cwd, signal);
+  };
+
+  /**
+   * Run one command in the owner's persistent shell.
+   * @param {object} owner agent.
+   * @param {string} command shell command.
+   * @param {{ timeoutMs: number, cwd?: string, signal?: AbortSignal }} request run limits.
+   * @param {object} exec tool execution context.
+   * @returns {Promise<object>} canonical persistent run result fields.
+   */
+  const run = (owner, command, request, exec) => {
+    const previous = queues.get(owner) ?? Promise.resolve();
+    const next = previous.then(() => runNow(owner, command, request, exec), () => runNow(owner, command, request, exec));
+    queues.set(owner, next);
+    next.then(() => {
+      if (queues.get(owner) === next) queues.delete(owner);
+    }, () => {
+      if (queues.get(owner) === next) queues.delete(owner);
+    });
+    return next;
+  };
+
+  const runNow = async (owner, command, request, exec) => {
+    const terminals = ctx.get('terminals');
+    if (terminals === undefined) {
+      throw new ToolContextUnavailableError('persistent shell requires the host terminal service (ctx.terminals); mount @deepseek-ai/dsh-terminal and a shell backend, or use term_run without persist');
+    }
+    if (disposed) throw new HarnessError('the persistent shell registry was disposed', 'TOOL_CONTEXT_UNAVAILABLE');
+    const started = Date.now();
+    /** @type {{ id: string, cwd: string, resetReason: string | null, busy: boolean }} */
+    let shell;
+    try {
+      shell = await ensure(owner, request.cwd, request.signal);
+    } catch (error) {
+      if (exec.signal?.aborted === true) throw new ToolAbortedError(exec.signal.reason);
+      throw error;
+    }
+    const marker = markers();
+    const wrapped = wrapPersistentCommand(command, marker, dialect);
+    // The host keeps the previous command's marker in the scrollback; an empty
+    // write clears it so the new command never matches stale output.
+    try {
+      const cleared = terminals.startSend(owner, shell.id, { text: '', submit: false, signal: request.signal });
+      await cleared.done;
+    } catch (error) {
+      if (exec.signal?.aborted === true) {
+        await reset(owner, 'persistent shell command aborted');
+        throw new ToolAbortedError(exec.signal.reason);
+      }
+      await reset(owner, 'persistent shell send failed');
+      throw mapTerminalError(error);
+    }
+    const deadline = request.timeoutMs > 0 ? Date.now() + request.timeoutMs : Number.POSITIVE_INFINITY;
+    const commandController = new AbortController();
+    const onAbort = () => commandController.abort(request.signal?.reason);
+    if (request.signal?.aborted === true) onAbort();
+    else request.signal?.addEventListener('abort', onAbort, { once: true });
+    let first = true;
+    let firstPoll = true;
+    /** @type {object | undefined} */
+    let operation;
+    let fallback = '';
+    let fallbackTruncated = false;
+    let viewport = '';
+    try {
+      while (true) {
+        if (exec.signal?.aborted === true) {
+          await reset(owner, 'persistent shell command aborted');
+          throw new ToolAbortedError(exec.signal.reason);
+        }
+        const timer = Number.isFinite(deadline)
+          ? setTimeout(() => {
+              // The send has no usable signal in 0.2.2; cancel the operation when the API allows it.
+              if (typeof operation?.cancel === 'function') operation.cancel();
+              else commandController.abort(new Error('persistent command deadline'));
+            }, Math.max(1, deadline - Date.now()))
+          : undefined;
+        timer?.unref?.();
+        let result;
+        try {
+          operation = terminals.startSend(owner, shell.id, {
+            text: first ? wrapped : '',
+            submit: first,
+            signal: commandController.signal,
+          });
+          first = false;
+          result = await operation.done;
+        } catch (error) {
+          if (exec.signal?.aborted === true) {
+            await reset(owner, 'persistent shell command aborted');
+            throw new ToolAbortedError(exec.signal.reason);
+          }
+          await reset(owner, 'persistent shell send failed');
+          throw mapTerminalError(error);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (typeof operation.readOutput === 'function') {
+          const incremental = operation.readOutput();
+          if (incremental?.delta) fallback += incremental.delta;
+          fallbackTruncated ||= incremental?.truncated === true || result.truncated === true;
+        } else if (result.viewport) {
+          fallback += result.viewport;
+        }
+        viewport = result.viewport ?? '';
+        const latest = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+        if (exec.signal?.aborted === true) {
+          await reset(owner, 'persistent shell command aborted');
+          throw new ToolAbortedError(exec.signal.reason);
+        }
+        if (latest.text.includes(marker.end)) {
+          const complete = commandOutput(retainedScrollback(terminals, owner, shell.id, latest).text, marker);
+          if (complete !== undefined) {
+            const ok = complete.exitCode === 0;
+            return {
+              kind: 'foreground',
+              ok,
+              exit_code: complete.exitCode,
+              signal: null,
+              timed_out: false,
+              killed: false,
+              duration_ms: Date.now() - started,
+              shell: dialect,
+              language: 'shell',
+              cwd: shell.cwd,
+              timeout_ms: request.timeoutMs,
+              stdout: complete.text,
+              stderr: '',
+              persistent: true,
+              ...(complete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
+            };
+          }
+        }
+        if (Date.now() >= deadline) {
+          const partial = partialOutput(retainedScrollback(terminals, owner, shell.id, latest).text, marker, fallback, fallbackTruncated);
+          await reset(owner, 'persistent shell command timed out');
+          return {
+            kind: 'foreground',
+            ok: false,
+            exit_code: null,
+            signal: null,
+            timed_out: true,
+            killed: true,
+            duration_ms: Date.now() - started,
+            shell: dialect,
+            language: 'shell',
+            cwd: shell.cwd,
+            timeout_ms: request.timeoutMs,
+            stdout: partial.text,
+            stderr: '',
+            persistent: true,
+            reset: true,
+            reset_reason: 'persistent shell command timed out',
+            note: `persistent shell timed out after ${request.timeoutMs}ms and was reset`,
+          };
+        }
+        // A session that exited between polls shows only in the session list;
+        // the previous send may still report running, so treat that as an exit.
+        // The list is authoritative: an exited session always resets the shell.
+        const listed = terminals.list?.(owner)?.find((session) => session.sessionId === shell.id);
+        const exitStatus = listed?.status?.kind === 'exited' ? listed.status
+          : result.sessionStatus?.kind === 'exited' ? result.sessionStatus : undefined;
+        if (exitStatus !== undefined) {
+          const status = exitStatus;
+          const partial = partialOutput(retainedScrollback(terminals, owner, shell.id, latest).text, marker, fallback, fallbackTruncated);
+          const signalName = typeof status.signal === 'string' ? status.signal : null;
+          await reset(owner, 'persistent shell exited');
+          return {
+            kind: 'foreground',
+            ok: false,
+            exit_code: status.exitCode ?? null,
+            signal: signalName,
+            timed_out: false,
+            killed: false,
+            duration_ms: Date.now() - started,
+            shell: dialect,
+            language: 'shell',
+            cwd: shell.cwd,
+            timeout_ms: request.timeoutMs,
+            stdout: partial.text,
+            stderr: '',
+            persistent: true,
+            reset: true,
+            reset_reason: 'persistent shell exited',
+            note: signalName !== null
+              ? `persistent shell was killed by signal ${signalName} and was reset`
+              : `persistent shell exited with code ${status.exitCode ?? 'null'} and was reset`,
+          };
+        }
+            if (result.waitReason === 'stdin_read') {
+          // A stdin_read wait can mean the shell is reading the next command
+          // while the host still reports the previous send as idle. Wait one
+          // poll interval for the markers, then accept an interactive prompt.
+          if (firstPoll) {
+            firstPoll = false;
+            await pause(INTERACTIVE_GRACE_MS);
+            const afterGrace = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+            if (afterGrace.text.includes(marker.end)) {
+              const complete = commandOutput(retainedScrollback(terminals, owner, shell.id, afterGrace).text, marker);
+              if (complete !== undefined) {
+                return {
+                  kind: 'foreground',
+                  ok: complete.exitCode === 0,
+                  exit_code: complete.exitCode,
+                  signal: null,
+                  timed_out: false,
+                  killed: false,
+                  duration_ms: Date.now() - started,
+                  shell: dialect,
+                  language: 'shell',
+                  cwd: shell.cwd,
+                  timeout_ms: request.timeoutMs,
+                  stdout: complete.text,
+                  stderr: '',
+                  persistent: true,
+                  ...(complete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
+                };
+              }
+            }
+            continue;
+          }
+          // The command may have finished between polls; check the markers before
+          // treating the wait as an interactive prompt, and give the host a short
+          // grace period when the markers are still in flight.
+          const settled = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+          if (settled.text.includes(marker.end)) {
+            const complete = commandOutput(retainedScrollback(terminals, owner, shell.id, settled).text, marker);
+            if (complete !== undefined) {
+              return {
+                kind: 'foreground',
+                ok: complete.exitCode === 0,
+                exit_code: complete.exitCode,
+                signal: null,
+                timed_out: false,
+                killed: false,
+                duration_ms: Date.now() - started,
+                shell: dialect,
+                language: 'shell',
+                cwd: shell.cwd,
+                timeout_ms: request.timeoutMs,
+                stdout: complete.text,
+                stderr: '',
+                persistent: true,
+                ...(complete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
+              };
+            }
+          }
+          const partial = partialOutput(retainedScrollback(terminals, owner, shell.id, latest).text, marker, fallback, fallbackTruncated);
+          return {
+            kind: 'foreground',
+            ok: false,
+            exit_code: null,
+            signal: null,
+            timed_out: false,
+            killed: false,
+            duration_ms: Date.now() - started,
+            shell: dialect,
+            language: 'shell',
+            cwd: shell.cwd,
+            timeout_ms: request.timeoutMs,
+            stdout: partial.text,
+            stderr: '',
+            persistent: true,
+            note: INTERACTIVE_NOTE,
+          };
+        }
+        await pause(POLL_INTERVAL_MS);
+      }
+    } finally {
+      commandController.signal.removeEventListener('abort', onAbort);
+    }
+  };
+
+  return {
+    run,
+    reset,
+    state: (owner) => {
+      const record = shells.get(owner);
+      return record === undefined ? undefined : { session_id: record.id, cwd: record.cwd };
+    },
+    dispose: async () => {
+      disposed = true;
+      const records = [...shells.entries()];
+      shells.clear();
+      await Promise.allSettled(records.map(([owner, record]) => close(owner, record.id, 'plugin disposed')));
+    },
+  };
+}
+
+/**
+ * Validate a persistent-shell request before it reaches the registry.
+ * @param {object} args validated term_run arguments.
+ * @returns {string[]} violations.
+ */
+export function validatePersistentArgs(args) {
+  const violations = [];
+  if (args.run_in_background === true) violations.push('$.persist: not allowed with run_in_background');
+  if (args.language !== 'shell') violations.push('$.persist: only allowed when language is shell');
+  if (args.stdin !== undefined) violations.push('$.stdin: not allowed when persist is true');
+  if (args.script !== undefined) violations.push('$.script: not allowed when persist is true');
+  return violations;
+}
+
+/**
+ * Throw the argument error for an invalid persistent request.
+ * @param {string[]} violations violations.
+ */
+export function assertPersistentArgs(violations) {
+  if (violations.length > 0) throw new ToolArgsError(violations);
+}
