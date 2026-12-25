@@ -140,19 +140,41 @@ export function presentRunCall(args) {
 /**
  * Card for a term_run result: the terminal card for foreground results,
  * a generic fenced card for background, promoted, and error results.
+ *
+ * The terminal card carries the exit-status pill the shell tools show: the
+ * structured value supplies `exitCode`/`signal`, and the body strips our own
+ * headline and status lines so the card does not repeat them.
  * @param {object} args validated arguments.
  * @param {{ content: Array<{ type: string, text?: string }>, value: object | undefined, isError: boolean }} result the tool result.
  * @returns {object} a terminal or generic result view.
  */
 export function presentRunResult(_args, result) {
-  if (result.isError) {
-    return { card: 'generic', content: [{ type: 'text', text: fenced(firstText(result)) }] };
-  }
   const value = result.value;
-  if (value === undefined || value.kind === 'background' || value.kind === 'promoted') {
+  if (result.isError || value === undefined || value.kind === 'background' || value.kind === 'promoted') {
     return { card: 'generic', content: [{ type: 'text', text: fenced(firstText(result)) }] };
   }
-  return { card: 'terminal', output: firstText(result) };
+  const output = terminalOutput(firstText(result), value);
+  if (value.signal) return { card: 'terminal', output, signal: value.signal };
+  const exitCode = value.exit_code === null || value.exit_code === undefined ? 0 : value.exit_code;
+  return { card: 'terminal', output, exitCode };
+}
+
+/**
+ * Strip the headline and the status lines that the terminal card shows as
+ * its header and exit pill, keeping output, timeout and sandbox notices.
+ * @param {string} text the rendered term_run result text.
+ * @param {object} value the canonical TermRunResult.
+ * @returns {string} the card body.
+ */
+function terminalOutput(text, value) {
+  const lines = text.split('\n');
+  if (lines[0] === runHeadline(value)) lines.shift();
+  const strip = new Set();
+  strip.add(value.ok ? 'ok' : 'failed');
+  if (value.exit_code !== null && value.exit_code !== undefined) strip.add(`exit code ${value.exit_code}`);
+  if (value.signal) strip.add(`signal ${value.signal}`);
+  strip.add(`${value.duration_ms}ms`);
+  return lines.filter((line) => !strip.has(line)).join('\n');
 }
 
 /**

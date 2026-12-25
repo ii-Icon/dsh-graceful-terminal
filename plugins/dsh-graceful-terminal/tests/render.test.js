@@ -117,14 +117,39 @@ test('presentRunCall and presentRunResult pick cards from the result kind', () =
   });
   assert.equal(presentRunCall({ language: 'python', script: 'x' }).title, 'python script');
   assert.equal(presentRunCall({ command: 'sleep 1', run_in_background: true, language: 'shell' }).card, 'generic');
-  const content = [{ type: 'text', text: 'bash · cwd /w · timeout 1ms\nok\nexit code 0' }];
+  const content = [{ type: 'text', text: renderRunResult(foreground()) }];
   assert.deepEqual(presentRunResult({}, { content, value: foreground(), isError: false }), {
-    card: 'terminal', output: content[0].text,
+    card: 'terminal', output: 'hello', exitCode: 0,
   });
+  const failed = foreground({
+    ok: false, exit_code: 3, signal: 'SIGTERM', timed_out: true, killed: true,
+    stdout: { text: 'oops\n', bytes: 5, truncated: false, cursor: null, spill_path: null },
+  });
+  assert.deepEqual(
+    presentRunResult({}, { content: [{ type: 'text', text: renderRunResult(failed) }], value: failed, isError: false }),
+    {
+      card: 'terminal',
+      output: 'timed out after 120000ms\nkilled by on_timeout\noops',
+      signal: 'SIGTERM',
+    },
+  );
+  const denied = foreground({
+    ok: false, exit_code: 1, timed_out: false, killed: false,
+    stdout: { text: '', bytes: 0, truncated: false, cursor: null, spill_path: null },
+    sandbox: { mode: 'workspace-write', denied: true },
+  });
+  assert.equal(
+    presentRunResult({}, { content: [{ type: 'text', text: renderRunResult(denied) }], value: denied, isError: false }).output,
+    'sandbox: file access denied under workspace-write mode',
+  );
   const generic = presentRunResult({}, { content, value: foreground({ kind: 'promoted' }), isError: false });
   assert.equal(generic.card, 'generic');
   assert.match(generic.content[0].text, /^```console\nbash · cwd/);
   assert.equal(presentRunResult({}, { content, value: foreground(), isError: true }).card, 'generic');
+  assert.deepEqual(
+    presentRunResult({}, { content: [{ type: 'text', text: 'bash · cwd /w · timeout 1ms\nok\nexit code 0' }], value: undefined, isError: false }),
+    { card: 'generic', content: [{ type: 'text', text: '```console\nbash · cwd /w · timeout 1ms\nok\nexit code 0\n```' }] },
+  );
 });
 
 test('presentMeta exports only stable whitelisted fields', () => {

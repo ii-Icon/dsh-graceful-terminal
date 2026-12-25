@@ -15,7 +15,7 @@ V1 交付三个模型侧工具和一个 system prompt section：
 
 V1 **不包含** `term_session`（放到 V2，见 [DESIGN.md](DESIGN.md) §3.2）。V1 **不**注册持久 shell 工具。
 
-## 2. `Config`（Schemastery）
+## 2. `Config`（Standard Schema v1，`src/config.js`）
 
 ```ts
 export interface Config {
@@ -146,7 +146,14 @@ type OutputChunk = {
   ```
 
   不包含 stdout/stderr 正文（避免大体积元数据）；不包含时间戳等不可重放内容。
-- `presentCall` / `presentResult`（若 V1 需要，遵循宿主批准：`card` render intent 纯函数；V1 可先返回 `undefined`/通用卡片，等待 UI 评估）。
+- `presentCall` / `presentResult`（`card` render intent 纯函数）：`presentCall` 前景返回 `terminal`（`title` 截断命令、`description`、`cwd`），后台返回 `generic`（`title`、`kind:'execute'`、`rawInput`）；`presentResult` 对 `foreground` 返回 `{card:'terminal', output, exitCode|signal}`（`output` 已剥离 headline 与 `ok/failed/exit code/signal/duration_ms` 状态行，退出状态由结构值提供），对 `background`/`promoted`/`isError`/无结构化值回退 `generic` 围栏文本。Web 端对 `term_run` 的终端卡片由 `client.js` 的 `tool.call.toolview` keyed 视图渲染（见 §3.4a）。
+
+### 3.4a Web Client 半（`client.js`）
+
+- `package.json` 增加 `"./client": "./client.js"` 导出、`dsh.client: { platform: "web", inject: ["@deepseek-ai/dsh-client-ui-tool"] }`，`files` 包含 `client.js`。
+- `client.js` 遵循模块协议：`window.__ModuleLoader__.load({ id: 'dsh-graceful-terminal', factory(require) { const React = require('react'); ... return { inject: ['slots','locale'], apply(ctx) { ... } } } })`；无 `import` 语句、不运行时导入任何 Harness Client 包值、不声明 `dsh.client.external`。
+- `apply` 内：`ctx.effect(() => ctx.locale.register('gracefulTerminal', { zh, en }), 'graceful-terminal: dictionaries')`，并以 `ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'term_run', locale: 'gracefulTerminal' }, TermRunRow))` 注册视图；`zh`/`en` 键集合一致，英文 sentence case。
+- `TermRunRow` 读取 `block.args`（`command`/`description`/`run_in_background`）、`block.content` 文本与 `block.meta`（`presentationMeta` 的 `kind`/`ok`/`exit_code`/`signal`/`timed_out`/`timeout_ms`/`duration_ms`/`headline`/`cwd`）；前景结果用自绘终端块（命令 + 输出，输出剥离 headline 与状态行），其余（后台/转入后台/错误）用输入输出块；样式只用 `--dsw-*` 主题 token 与 `--dsh-content-font-*` 轴变量，不硬编码颜色；提供展开/收起、复制、查看调用（`inspect`）按钮。
 
 ### 3.5 错误码
 

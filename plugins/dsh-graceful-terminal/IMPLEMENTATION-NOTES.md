@@ -4,7 +4,7 @@
 
 - 阶段：**V1 已实现**（纯 ESM JavaScript，无构建依赖）。源码在 `src/`，构建产物在 `lib/`（由 `scripts/build.mjs` 从 `src/` 复制生成，已加入 `.gitignore`）。
 - 构建方式：`node scripts/build.mjs`（等价于 `npm run build`）把 `src/` 复制到 `lib/`；不依赖 TypeScript、tsdown 或任何 `@deepseek-ai/*` 宿主包。原因：本机 Desktop 0.2.2-rc.5 的 profile `node_modules` 里没有 `@deepseek-ai/dsh-*` 运行期包（只有第三方插件和 `cosmokit`/`schemastery` 等），第三方插件运行期 `import` 宿主包会模块解析失败。
-- 测试：`node --test "tests/*.test.js"`（`npm test`），59 个用例覆盖配置校验、参数校验（含升级参数成对/枚举/空 justification 规则）、UTF-8 分页游标、渲染与展示（含升级提示与 `escalation_available` 元数据）、插件注册与默认隐藏、后台 job / promote / abort / 回退、脚本免落盘与解释器探针、以及升级审批编排（批准/拒绝/取消/不可用/非更宽/同模式免审批/名额占满降级下的批准策略透传）。另有 `scratch/hostvalidate/check.mjs` 用 0.2.2 宿主的 `assertSupportedJsonSchema` / `validateJsonSchemaValue` 校验三个工具的输出 schema 与实际输出（全部通过）。
+- 测试：`node --test "tests/*.test.js"`（`npm test`），62 个用例覆盖配置校验、参数校验（含升级参数成对/枚举/空 justification 规则）、UTF-8 分页游标、渲染与展示（含升级提示与 `escalation_available` 元数据）、插件注册与默认隐藏、后台 job / promote / abort / 回退、脚本免落盘与解释器探针、升级审批编排（批准/拒绝/取消/不可用/非更宽/同模式免审批/名额占满降级下的批准策略透传），以及 Client 模块（`tests/client.test.js`：模块协议、slot/locale 注册、无 import、字典键集合、终端卡片渲染结构）。另有 `scratch/hostvalidate/check.mjs` 用 0.2.2 宿主的 `assertSupportedJsonSchema` / `validateJsonSchemaValue` 校验三个工具的输出 schema 与实际输出（全部通过）。
 - 已按设计评审确定：工具名统一 `term_*`；`disableHostTools` 默认 `["bash", "pwsh"]`（默认隐藏宿主一次性工具）；`term_state` 列出环境变量名而不列出值；`term_run` 支持 `language: "python" | "node"` + `script` 免落盘执行。
 - 其余设计问题已按推荐定稿（见 [DESIGN.md](DESIGN.md) §3.11）：`term_session` 与宿主 `terminal_*` 默认共存（指引优先推荐 `term_session`）；分页游标仅会话内有效；`enablePersistent` 默认保持 `false`；`term_run` 不注册 `timeout-policy`，由执行器与 `on_timeout` 控制；V1 只支持 `script` 经 `stdin` 执行，不提供 `inputs`/`files` 参数。
 
@@ -59,7 +59,7 @@ plugins/dsh-graceful-terminal/
 
 ## 5. 样式 / Client 半
 
-- V1 **不含** `client.js`，`package.json` 中没有 `dsh.client` 与 `./client` 导出。V2 加终端状态面板时按规范 §8 补齐 `dsh.client`、`exports["./client"]`、`ModuleLoader` 注册、主题 token 与 locale 文案。
+- 含 `client.js`（浏览器半，手写 `window.__ModuleLoader__.load`，无 `import`、只从模块表 `require('react')`）：`package.json` 已加 `"./client": "./client.js"` 导出与 `dsh.client: { platform: "web", inject: ["@deepseek-ai/dsh-client-ui-tool"] }`。`apply` 内 `ctx.effect(() => ctx.locale.register('gracefulTerminal', { zh, en }))`，并用 `ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'term_run', locale: 'gracefulTerminal' }, TermRunRow))` 把 `term_run` 渲染为终端卡片（前景：命令 + 输出，剥离 headline 与状态行；后台/转入后台/错误：输入输出块；含展开、复制、查看调用）。样式只用 `--dsw-*`/`--dsh-content-font-*` token，不运行时导入任何 Harness Client 包值。Web 端真实渲染未目视验证（`tests/client.test.js` 用假 React 校验模块协议、注册参数、字典键集合与渲染结构）。
 - 预览图（`docs/preview.svg` / `preview.zh.svg`）是插件页插图，不依赖 Client 运行时候选。
 
 ## 6. 实现的步骤与顺序

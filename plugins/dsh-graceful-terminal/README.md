@@ -59,7 +59,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | A7 两套心智模型 | 已解决 | `run_in_background` 返回 `job_id`、读取走宿主 `job_output`；超时 `promote` 在 0.2.2 上同样转成后台 job（不杀进程，返回 `job_id`，完成后有系统通知） |
 | A8 平台方言 | 部分解决 | 方言取宿主执行器并回显，pwsh 退出码与 stdin 差异已修正；不翻译命令文本 |
 | A10 提示词臃肿 | 部分解决 | 新增精简指引 section（order 1050，静态文本）；schema 描述未精简 |
-| B1/B4 界面与重放 | 部分解决 | `presentationMeta` 白名单跟随结构化字段；Web 卡片展示未目视验证 |
+| B1/B4 界面与重放 | 部分解决 | `presentationMeta` 白名单跟随结构化字段；`client.js` 经 `tool.call.toolview` key 为 `term_run` 渲染终端卡片（前景命令 + 输出、输入输出块、展开/复制/查看调用），宿主 `presentResult` 对前景返回 `terminal` 卡片；Web 端真实渲染待目视验证（单测用假 React 校验结构与 locale 字典） |
 | C1 配置分散 | 部分解决 | 插件 `Config` 集中超时/分页/指引/隐藏工具/解释器路径等偏好；不覆写执行器配置 |
 | A1/A4/A6、B2/B3 | 未动 | A1/A4/A6 属 V2（持久 shell、`term_session`）；B2/B3 沿用宿主 |
 | A9 沙箱拒绝 | 部分解决 | `term_run` 结果带 `sandbox` 事实；组合声明沙箱执行器时 schema 声明 `sandbox_permissions`/`justification` 并在拒绝结果中给出同轮升级提示（与宿主 `bash` 同款文案），升级前强制执行一次 `approval.request`，仅对本次调用生效；未在真实会话中完成一次用户审批实测（当前审批策略为 never），没有沙箱执行器的组合作降级回退 |
