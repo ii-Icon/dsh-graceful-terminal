@@ -428,9 +428,8 @@ async function runTerm(ctx, config, pages, args, exec) {
       if (waited.kind === 'aborted') throw new ToolAbortedError(exec.signal.reason);
       if (waited.kind === 'promoted') {
         handle.detach();
-        // The promotion delta is read only after the job is detached so the
-        // registry stops treating this consumer as attached; in 0.2.2
-        // `detach` does not exist, so the branch is unreachable there.
+        // Read the promotion delta once; the registry keeps the job running
+        // and later job_output reads continue from this cursor.
         const read = jobs.read(handle.id, exec.agent?.id);
         const delta = jobDeltaText(read);
         const duration = Date.now() - started;

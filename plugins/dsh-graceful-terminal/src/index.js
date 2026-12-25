@@ -29,7 +29,7 @@ export const GUIDE_TEXT = [
   'For data processing, parsing, or calculation, pass a script to term_run with language "python" (or "node") and the script field; do not write a one-off .py file and run it with bash.',
   'When a term_run result reports a truncated stream, call term_output with its cursor to read the next page instead of re-running the command.',
   'Call term_state when you need the session cwd, background jobs, terminal sessions, or DSH environment variable names.',
-  'Background job commands on timeout are promoted to a job id; use job_output and job_kill to follow or stop them.',
+  'Background job commands on timeout are promoted to a job id; use job_output and job_kill with that job_id to follow or stop them.',
 ].join('\n');
 
 /** Prompt section placement: just after the host shell tool guidance. */

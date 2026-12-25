@@ -56,7 +56,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | A11 脚本文件爆炸 | 已解决 | `term_run(language: "python" \| "node", script)` 免落盘执行（bash 经 stdin，pwsh 用 here-string），运行不新增 `.py` 文件；指引禁止写一次性 `.py` |
 | C2 工具名冲突 | 已解决 | 默认逐名隐藏宿主 `bash`/`pwsh`，工具表只出现 `term_*`；`disableHostTools: []` 恢复共存（该切换仅单测） |
 | A3 状态靠记 | 部分解决 | `term_state` 提供方言、session cwd、jobs、terminals 与 `DSH_*` 变量名（只列名）；`env.dsh` 依赖宿主 `shellEnv.list()`，缺失时回退内置 6 个名字 |
-| A7 两套心智模型 | 部分解决 | `run_in_background` 返回 `job_id`、读取走宿主 `job_output`；但 0.2.2 无 `detach()`，超时 `promote` 降级为 `killed` + `timed_out` |
+| A7 两套心智模型 | 已解决 | `run_in_background` 返回 `job_id`、读取走宿主 `job_output`；超时 `promote` 在 0.2.2 上同样转成后台 job（不杀进程，返回 `job_id`，完成后有系统通知） |
 | A8 平台方言 | 部分解决 | 方言取宿主执行器并回显，pwsh 退出码与 stdin 差异已修正；不翻译命令文本 |
 | A10 提示词臃肿 | 部分解决 | 新增精简指引 section（order 1050，静态文本）；schema 描述未精简 |
 | B1/B4 界面与重放 | 部分解决 | `presentationMeta` 白名单跟随结构化字段；Web 卡片展示未目视验证 |
@@ -68,7 +68,6 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - 安装前需先 `node scripts/build.mjs` 生成 `lib/`；运行期不依赖任何宿主 `@deepseek-ai/*` 包，错误类与 Config 校验自带（见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §7）。
 - 公开 API 以运行中 DSH 的 0.2.2-rc.5 为准；源码参考版本为 0.4.0-alpha.1。V1 未使用实验 API（`terminal_*`、`run_code`）。
 - 不修改宿主的沙箱、审批、`ctx.shell`/`ctx.terminals`/`ctx.jobs` 语义，也不接管用户手动终端。
-- 0.2.2 的 `JobRegistry` 没有 `detach()`：`on_timeout: "promote"` 在超时时降级为停止任务（返回 `killed`、`timed_out`、`note: "timed out"`），不会变成后台任务；`run_in_background: true` 不受影响。
 - 默认隐藏 `bash`/`pwsh` 通过 `agent.ctx.tools.restrict({ deny: [name] })` 逐名应用，只在工具存在时生效，`tools/change` 时重试；设 `disableHostTools: []` 恢复共存。
 - 脚本解释器默认取 PATH 上的 `python`/`node`（Windows 上 `python` 可能是旧版 PATH 项），可用 `pythonPath`/`nodePath` 指定；探针失败返回 `SCRIPT_RUNTIME_UNAVAILABLE`，不回退 shell。
 - 真实宿主验证（Desktop 0.2.2-rc.5）记录在 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8；未在真实会话中实测的项已在该节列出。

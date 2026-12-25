@@ -219,6 +219,7 @@ test('apply registers three tools, the guide section and hides host shell tools 
   assert.equal(ctx.state.sections[0].order, 1050);
   assert.equal(ctx.state.sections[0].text, GUIDE_TEXT);
   assert.ok(GUIDE_TEXT.includes('language "python"'));
+  assert.ok(GUIDE_TEXT.includes('use job_output and job_kill with that job_id'));
   // Agent created after load.
   for (const listener of ctx.state.on.get('agent/created') ?? []) listener({ agent });
   assert.deepEqual(restrictions, [{ deny: ['bash'] }, { deny: ['pwsh'] }]);
@@ -460,10 +461,13 @@ test('term_run run_in_background without a job registry is a TOOL_CONTEXT_UNAVAI
   );
 });
 
-test('term_run degrades promotion to a timeout kill when the registry cannot detach', async () => {
+test('term_run still promotes when the registry exposes only wait and read', async () => {
   const shell = makeShell(() => hostResult());
   const jobs = makeJobs({ waitSettles: false, delayWaitMs: 20 });
   jobs.detach = undefined;
+  jobs.events = undefined;
+  // A registry exposing wait/read but no detach or event feed cannot announce
+  // a promotion; the plugin still publishes the job id for job_output.
   const ctx = makeCtx({ shell, jobs });
   const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
   const exec = makeExec({ id: 'session-1' });
@@ -473,22 +477,19 @@ test('term_run degrades promotion to a timeout kill when the registry cannot det
   record.chunks.push({ at: 0, channel: 'stdout', text: 'tick\n' });
   record.chunks.push({ at: 1, channel: 'stderr', text: 'warn\n' });
   const result = await starting;
-  assert.equal(result.kind, 'foreground');
+  assert.equal(result.kind, 'promoted');
   assert.equal(result.timed_out, true);
-  assert.equal(result.killed, true);
-  assert.equal(result.ok, false);
-  assert.equal(result.note, 'timed out');
-  assert.notEqual(result.note, 'timed out before the process started');
-  assert.deepEqual(jobs.calls.wait.map((c) => c.timeoutMs), [10, 1000]);
-  assert.deepEqual(jobs.calls.kill, ['term_run-1']);
-  const read = jobs.read('term_run-1');
-  assert.equal(jobDeltaText(read).text, 'tick\n[stderr]\nwarn\n');
+  assert.equal(result.killed, false);
+  assert.equal(result.job_id, 'term_run-1');
+  assert.equal(result.stdout.text, 'tick\n[stderr]\nwarn\n');
+  assert.deepEqual(jobs.calls.kill, []);
 });
 
-test('term_run promotes when the registry can detach an attached job', async () => {
+test('term_run promotes without detach on a 0.2.2 registry like the host bash tool', async () => {
   const shell = makeShell(() => hostResult());
   const jobs = makeJobs({ waitSettles: false, delayWaitMs: 20 });
-  jobs.detach = (id) => jobs.calls.detach.push(id);
+  jobs.detach = undefined;
+  jobs.events = { subscribe() {} };
   const ctx = makeCtx({ shell, jobs });
   const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
   const exec = makeExec();
@@ -497,11 +498,10 @@ test('term_run promotes when the registry can detach an attached job', async () 
   const record = jobs.jobs.get('term_run-1');
   record.chunks.push({ at: 0, channel: 'stdout', text: 'tick\n' });
   record.chunks.push({ at: 1, channel: 'stderr', text: 'warn\n' });
-  const originalRead = record;
   const currentRead = jobs.read;
   jobs.read = (id) => {
     jobs.calls.read.push(id);
-    return { ...currentRead.call(jobs, id), chunks: [...originalRead.chunks], lossy: false, job: { ...originalRead.view, output: { total: 10, earliest: 0, spillPaths: ['C:\\spill\\job.log'] } } };
+    return { ...currentRead.call(jobs, id), chunks: [...record.chunks], lossy: false, job: { ...record.view, output: { total: 10, earliest: 0, spillPaths: ['C:\\spill\\job.log'] } } };
   };
   const result = await starting;
   assert.equal(result.kind, 'promoted');
@@ -510,7 +510,8 @@ test('term_run promotes when the registry can detach an attached job', async () 
   assert.equal(result.ok, false);
   assert.equal(result.job_id, 'term_run-1');
   assert.equal(result.stdout.text, 'tick\n[stderr]\nwarn\n');
-  assert.deepEqual(jobs.calls.detach, ['term_run-1']);
+  assert.equal(result.stdout.spill_path, 'C:\\spill\\job.log');
+  assert.deepEqual(jobs.calls.kill, []);
 });
 
 test('term_run aborted while waiting on the job throws ABORTED and stops the job', async () => {

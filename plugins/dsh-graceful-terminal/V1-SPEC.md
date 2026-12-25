@@ -252,7 +252,7 @@ A non-zero exit code is a result to interpret, not a tool error; check sandbox.d
 ## 9. 待核对项（实现前，用运行中 DSH 的 `dsh-doc` / 源码）——已核对结果见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §7
 
 1. `ctx.shell` 的准确方法签名与 `ShellRunResult` 字段名（`exitCode`、`signal`、`timedOut`、`stdout.text` 等）在 0.2.2-rc.5 的可用性。**（已核对：`resolve(request): spec`、`execute(spec): Promise<handle>`，`handle.result()`；`ShellRunResult` 字段 `exitCode/signal/timedOut/aborted/stdout.text/truncated/stderr/sandbox` 与源码一致。）**
-2. `ctx.jobs` 的 `start`/`detach` 接口是否对第三方插件开放（`tool-bash` 使用了它）。**（已核对：`start/wait/read/kill/remove/list` 可用；0.2.2 `JobRegistry` 没有 `detach()`，仅当存在时调用；无 controller 时 `start` 抛 `JOB_CONTROLLER_UNAVAILABLE`，插件回退普通前景。）**
+2. `ctx.jobs` 的 `start`/`detach` 接口是否对第三方插件开放（`tool-bash` 使用了它）。**（已核对：`start/wait/read/kill/remove/list` 可用；0.2.2 `JobRegistry` 没有 `detach()`，也没有事件订阅接口；宿主 `dsh-tool-bash` 的 promote 做法是超时后不 kill 直接 `registry.read()` 返回 `promoted`，本插件照此实现，真实会话中 promoted job 的完成通知与 `term_state` 已实测；无 controller 时 `start` 抛 `JOB_CONTROLLER_UNAVAILABLE`，插件回退普通前景。）**
 3. `ctx.systemPrompt.section()` 的注册形式；若不可用，回退为宿主允许的其他静态提示机制或不做指引（并在文档标注）。**（已核对：`section({ name, order, text, retirement? })` 可用，`order` 为有限数。）**
 4. `ctx.tools.restrict()` 的准确签名与作用域（是否仅影响当前 Agent；默认隐藏 `bash`/`pwsh` 时同一调用能否同时隐藏多个名字）。**（已核对：`restrict({ deny: [...] })` 要求 scoped context（`agent.ctx`），可一次隐藏多个名字，返回 disposer。）**
 5. `ctx.shellEnv` 的可选字段/读取方式（`list()` 是否在 0.2.2-rc.5 可用）；`dshEnv` 需要哪些键。**（已核对：`collect(exec)` 可用；`list()` 在 0.2.2 仅返回插件贡献，内置 `DSH_*` 由 `collect` 或回退默认列表补齐。）**

@@ -77,7 +77,7 @@ plugins/dsh-graceful-terminal/
 
 - **无宿主包 import**：错误类由插件自带（`HarnessError` 同名同 `code` 字段；`ToolArgsError` 带 `violations`；`ToolAbortedError` `name='AbortError'`）；`Config` 用 Standard Schema v1 而非 `@deepseek-ai/schemastery`，因为宿主的 schemastery 是 Cordis 内部依赖，第三方 profile 插件不应依赖其解析。
 - **不提供结果 `CURSOR_EXPIRED` 错误码**：规格 §3.5 只有 `CURSOR_UNKNOWN`；驱逐与 clear 后统一返回 `CURSOR_UNKNOWN`。
-- **`on_timeout` 默认 `promote`** 仅当 `ctx.jobs` 存在、能为该 Agent 启动 attached job、且 `jobs.detach` 存在时生效。0.2.2 的 `JobRegistry` 没有 `detach()`，此时 promotion 分支不可达：超时后调用 `jobs.kill` 停掉任务，返回 `kind: "foreground"`、`timed_out: true`、`killed: true`、`note: "timed out"`；无 job registry 时同样回退为普通前景等待（`onExpiry: 'none'`，由执行器超时）。`on_timeout: 'kill'` 时 `onExpiry: 'kill'`。
+- **`on_timeout` 默认 `promote`** 当 `ctx.jobs` 存在且能为该 Agent 启动 attached job 时生效：前景等待预算（`timeout`）到期后不杀进程，返回 `kind: "promoted"`、`job_id` 与已读到的增量，由宿主 `job_output`/`job_kill` 与完成通知接力。0.2.2 的 `JobRegistry` 没有 `detach()`，插件仅在存在时调用；宿主 `dsh-tool-jobs` 仍会为该 job 发布完成事件与通知（实测通过）。无 job registry 或无法启动 job 时回退普通前景等待（`onExpiry: 'none'`）；`on_timeout: 'kill'` 时 `onExpiry: 'kill'`。
 - **宿主方言修正**：`pwsh` 不向外传播原生命令退出码，`shell` 语言命令追加 `\n; exit $LASTEXITCODE`（`shell.js` 的 `wrapCommand`）；pwsh 的脚本语言不能把正文经 stdin 传给原生子进程，故 prologue 把脚本嵌入单引号 here-string（`$__dsh_script = @'…'@`）后管道给解释器并 `exit $LASTEXITCODE`，此时请求不带 `stdin`；bash/sh 仍把正文放在 `stdin`（`cat | '<prog>' -`）。探针命令：pwsh `& '<prog>' --version; exit $LASTEXITCODE`，bash `command -v -- '<prog>' >/dev/null 2>&1 || exit 127; '<prog>' --version`。
 - **`run_in_background`** 需要 `ctx.jobs` 且能为该 Agent 启动 job（缺或 `JOB_CONTROLLER_UNAVAILABLE` 等→`TOOL_CONTEXT_UNAVAILABLE`）；后台结果 `ok:false`、`exit_code:null`。
 - **脚本解释器**：`pythonPath`/`nodePath` 配置优先；`node` 未配置时回退 `process.env.DSH_NODE_EXECUTABLE`（仅当以 `node` 或 `node.exe` 结尾），否则 `node`；`python` 默认 `python`。脚本执行前先以 `--version` 探针校验解释器，失败→`SCRIPT_RUNTIME_UNAVAILABLE`（不回退 shell）。prologue 按宿主方言生成（pwsh 用 `Get-Command` + `$input | Out-String | &`，bash 用 `command -v` + `cat |`）。
@@ -95,7 +95,7 @@ plugins/dsh-graceful-terminal/
   - `python` 脚本：`term_run(language:"python", script:"import sys\nprint('python', sys.version_info[0], sys.version_info[1])\nprint('standard input script works')\nsys.exit(0)")` → 输出 `python 3 8` 与 `standard input script works`，`exit code 0`；探针 `python --version` 通过（宿主 PATH 上为 Python 3.8.0）。窗口结束后未在插件目录新增 `.py` 文件（插件本身不写脚本文件；工作区 89 个 `.py` 为已有资料）。
   - 脚本失败：Python `sys.exit(7)` → `failed exit code 7`，stdout 与 stderr 分块呈现。
   - 截断分页：`term_run(command:"node -e \"process.stdout.write('x'.repeat(50))\"", max_bytes:16)` → 第一页 `xxxxxxxxxxxxxxxx` + `[stdout truncated: 16 bytes shown so far; call term_output with cursor "c5-ejvrqb" for more]`；两次 `term_output(cursor, max_bytes)` 依次得到后续 16 字节与剩余 18 字节 `[end of output; …]`；未知游标返回 `CURSOR_UNKNOWN`。
-  - 超时：`timeout:1000` 的 `python -c "import time; time.sleep(10)"` → `failed`、`exit code 1`/`timed out after 1000ms`、`killed by on_timeout`、`timed out`（0.2.2 无 `jobs.detach`，promote 降级为 kill；`timed out before the process started` 修正为 `timed out`）。
+  - 超时：`timeout:1000` 的 `python -c "import time; time.sleep(10)"` 在 promote 恢复前的版本上返回 `failed`/`exit code 1`/`killed by on_timeout`；现版本 `timeout:120`（`on_timeout` 默认 `promote`）的 `node -e "setTimeout(() => console.log('promoted job finished'), 1500)"` → `failed`、`timed out after 120ms`、`222ms`、`still running; moved to background job term_run-c453f01e9ce24134`，约 1.5s 后系统完成事件 `[status: completed, exit code: 0]`、输出 `promoted job finished`；`term_state` 列出 `term_run-c453f01e9ce24134 [term_run] completed (exit code: 0)`。其它短任务（`setTimeout(..., 30000)` 等）同样在超时后继续运行并完成。`on_timeout: "kill"` 仍按执行器到期终止（单测覆盖）。
   - 后台：`run_in_background:true` → 立即返回 `background job term_run-…`，0.5s 后完成事件（`completed, exit code: 0`）并输出 `background done`；`job_output` 读取到 `status: completed, exit code: 0`；`term_state` 列出 job（`term_run-10cdc1d822e94d6d [term_run] killed (timed out; timed out)`、`term_run-ade797669b73484c [term_run] completed (exit code: 0)`）。
   - `term_state`：`shell: workspace-write`、`session cwd: D:\WorkSpace\DSHWorkSpace\DSH-PluginDevelop`、`DSH_* names: DSH_HOME, DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_PROFILE, DSH_PROFILE_DIR, DSH_SESSION_ID, DSH_SHELL, DSH_WEB_URL`、`session names: DSH_SESSION_ID`，只列名字。
   - 未在本会话完成：`disableHostTools: []` 恢复 `bash` 的配置切换、真实会话中的沙箱拒绝/取消/`job_kill` 路径（已有单元测试覆盖，未在 Desktop 中实测）；HMR 卸载恢复已有单元测试（disposer 调用与注销）。
@@ -103,7 +103,8 @@ plugins/dsh-graceful-terminal/
 ## 9. 风险与待定
 
 - **工具名与默认隐藏**：`term_run` 不如 `bash` 直观；默认隐藏宿主 `bash`/`pwsh` 后模型只看到 `term_run`，若模型不认可用 `disableHostTools: []` 恢复共存。首个真实任务中观察模型选择。
-- **promote 语义**：0.2.2 `JobRegistry` 无 `detach()`，promotion 后 attached 状态保持；真实会话需要确认 `job_output` 能读和 `job_kill` 能停。
+- **promote 语义**：0.2.2 `JobRegistry` 无 `detach()`，promotion 后不杀进程、不 remove job；实测 `job_output` 能读取（`background job … finished` 通知带出输出）与完成后 `term_state` 可见 `completed`。`job_kill` 对已 promote 的 job 的实测待补（单测覆盖 `job_kill` 与服务端 kill）。
+- **promote 后的输出分页**：promoted 返回值带 `stdout`/`stderr` 分页（与前景结果同结构），但返回的 `term_output` 游标仅指向 `term_run` 内置 `pages` 存储；若模型把 `job_id` 交给宿主 `job_output` 则读的是宿主 job 读取游标。实测中把 `job_id` 当 `cursor` 传给 `term_output` 返回 `CURSOR_UNKNOWN`，两者概念不同，需在指引中明确。
 - **游标容量**：`PageStore` 按会话持有：默认最多保留 `max(8 MiB, pageSizeBytes × 8)` 字节与 64 个来源；超出按最旧驱逐，被驱逐的 cursor 返回 `CURSOR_UNKNOWN`；插件卸载/clear 后全部失效。
 - **跨重启**：游标不跨进程重启；重启后 `term_output` 返回 `CURSOR_UNKNOWN` 并提示重新运行命令。
 - **脚本解释器**：Windows 上默认 `python`/`node` 来自 PATH，可能不是随包运行时；未配置且探针失败时返回 `SCRIPT_RUNTIME_UNAVAILABLE`，用 `pythonPath`/`nodePath` 指定（例如 `D:\Tools\DeepSeekHarness\resources\runtime\primary-runtime\dependencies\python\python.exe`）。
