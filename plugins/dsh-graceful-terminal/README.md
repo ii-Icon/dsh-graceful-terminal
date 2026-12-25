@@ -30,7 +30,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 
 **方案**（详见 [DESIGN.md](DESIGN.md) §3）：
 
-- `term_run`：沿用宿主 `ctx.shell` 的一次性执行，但返回**结构化结果**（退出码/信号/超时/耗时/cwd/截断游标/沙箱拒绝/后台 job id）；并支持 `language: "python" | "node"` + `script` 直接执行多行脚本（经 stdin 交给解释器），不必先写 `.py` 文件。
+- `term_run`：沿用宿主 `ctx.shell` 的一次性执行，但返回**结构化结果**（退出码/信号/超时/耗时/cwd/截断游标/沙箱拒绝/后台 job id）；并支持 `language: "python" | "node"` + `script` 直接执行多行脚本（bash 经 stdin，pwsh 嵌入单引号 here-string 后管道给解释器，均不落盘），不必先写 `.py` 文件。
 - `term_output`：按游标读取被截断输出的下一页，不必打开 spill 文件。
 - `term_state`：按 Agent 隔离的终端状态摘要（方言、cwd、活跃 job 与终端会话、已注入 `DSH_*` 变量名与最近一次快照的变量名，只列名不列值）。
 - 默认隐藏宿主一次性 `bash`/`pwsh`（`disableHostTools` 可配置，默认 `["bash", "pwsh"]`），模型只看到 `term_*` 一套入口；持久工具、`job_*`、`terminal_*` 不受影响。
@@ -50,3 +50,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - 安装前需先 `node scripts/build.mjs` 生成 `lib/`；运行期不依赖任何宿主 `@deepseek-ai/*` 包，错误类与 Config 校验自带（见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §7）。
 - 公开 API 以运行中 DSH 的 0.2.2-rc.5 为准；源码参考版本为 0.4.0-alpha.1。V1 未使用实验 API（`terminal_*`、`run_code`）。
 - 不修改宿主的沙箱、审批、`ctx.shell`/`ctx.terminals`/`ctx.jobs` 语义，也不接管用户手动终端。
+- 0.2.2 的 `JobRegistry` 没有 `detach()`：`on_timeout: "promote"` 在超时时降级为停止任务（返回 `killed`、`timed_out`、`note: "timed out"`），不会变成后台任务；`run_in_background: true` 不受影响。
+- 默认隐藏 `bash`/`pwsh` 通过 `agent.ctx.tools.restrict({ deny: [name] })` 逐名应用，只在工具存在时生效，`tools/change` 时重试；设 `disableHostTools: []` 恢复共存。
+- 脚本解释器默认取 PATH 上的 `python`/`node`（Windows 上 `python` 可能是旧版 PATH 项），可用 `pythonPath`/`nodePath` 指定；探针失败返回 `SCRIPT_RUNTIME_UNAVAILABLE`，不回退 shell。
+- 真实宿主验证（Desktop 0.2.2-rc.5）记录在 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8；未在真实会话中实测的项已在该节列出。
