@@ -8,7 +8,7 @@
 
 const TOOL_NAME = /^[a-z][a-z0-9_]*$/;
 
-/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number }>} */
+/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never' }>} */
 export const DEFAULT_CONFIG = Object.freeze({
   defaultTimeoutMs: 120000,
   maxTimeoutMs: 600000,
@@ -18,6 +18,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   pythonPath: undefined,
   nodePath: undefined,
   pumpIntervalMs: 250,
+  enableSessions: 'auto',
 });
 
 /**
@@ -66,6 +67,10 @@ export function resolveConfig(raw) {
   if (defaultTimeoutMs > maxTimeoutMs) {
     throw new Error(`dsh-graceful-terminal: defaultTimeoutMs (${defaultTimeoutMs}) exceeds maxTimeoutMs (${maxTimeoutMs})`);
   }
+  const enableSessions = input.enableSessions ?? DEFAULT_CONFIG.enableSessions;
+  if (enableSessions !== 'auto' && enableSessions !== 'always' && enableSessions !== 'never') {
+    throw new Error(`dsh-graceful-terminal: enableSessions must be "auto", "always", or "never", got ${JSON.stringify(enableSessions)}`);
+  }
   return {
     defaultTimeoutMs,
     maxTimeoutMs,
@@ -75,6 +80,7 @@ export function resolveConfig(raw) {
     pythonPath: pickOptionalPath('pythonPath'),
     nodePath: pickOptionalPath('nodePath'),
     pumpIntervalMs: pickNumber('pumpIntervalMs', 10, true),
+    enableSessions,
   };
 }
 

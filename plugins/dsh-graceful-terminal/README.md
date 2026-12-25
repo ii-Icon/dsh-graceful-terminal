@@ -35,15 +35,17 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - `term_state`：按 Agent 隔离的终端状态摘要（方言、cwd、活跃 job 与终端会话、已注入 `DSH_*` 变量名与最近一次快照的变量名，只列名不列值）。
 - 默认隐藏宿主一次性 `bash`/`pwsh`（`disableHostTools` 可配置，默认 `["bash", "pwsh"]`），模型只看到 `term_*` 一套入口；持久工具、`job_*`、`terminal_*` 不受影响。
 - 指引 section：告诉模型何时用 `term_run`/`term_output`/`term_state`，如何解读非零退出与沙箱拒绝，并明确"数据处理/解析/计算用 `term_run(language: "python", script)`，不要写一次性 `.py` 文件"。
-- V2 计划：`term_session` 统一封装 `terminal_*`（与宿主 `terminal_*` 默认共存，指引优先推荐 `term_session`），可选持久 shell 封装（`enablePersistent` 默认关闭）。
+- `term_session`：单一工具按 `action`（`open`/`send`/`read`/`signal`/`close`/`list`）封装宿主 `ctx.terminals` 的 6 个 `terminal_*` 能力（参数原样转发、结果保持宿主字段、失败映射为带 `code` 的 `HarnessError`）；仅在组合挂载了终端服务时注册（`enableSessions`：`auto` 默认 / `always` 要求挂载否则加载失败 / `never` 关闭），与宿主 `terminal_*` 默认共存，指引优先推荐 `term_session`。
+- 持久 shell 封装（`enablePersistent`，V2 后续，默认关闭）尚未实现。
 
-## V1 工具一览（已实现）
+## 工具一览（已实现）
 
 | 工具 | 说明 |
 |---|---|
 | `term_run` | 执行一条命令或一段脚本，返回结构化结果；支持 `language`（`shell`/`python`/`node`）、`command`/`script`、`workdir`、`timeout`、`on_timeout`（`promote`/`kill`）、`max_bytes`、`stdin`（仅 shell）；组合有沙箱执行器时另有 `sandbox_permissions` + `justification`（一次性同轮升级，需用户审批，见下） |
 | `term_output` | 用 `cursor` 续读截断输出的一页 |
 | `term_state` | 返回当前 Agent 的 shell 方言、session cwd、后台 job、终端会话摘要，以及环境变量名清单（`env.dsh`/`env.session`） |
+| `term_session` | 持久终端会话的单一入口（`action` 分派）：`open`（`type`/`name`/`cwd`）、`send`（`sessionId`/`text`/`submit`）、`read`（`sessionId`/`offset`/`count`）、`signal`（`sessionId`/`signal`）、`close`（`sessionId`）、`list`；仅当宿主挂载 `ctx.terminals` 时出现 |
 
 ## 痛点的解决效果（V1 当前实现）
 
@@ -61,7 +63,8 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | A10 提示词臃肿 | 部分解决 | 新增精简指引 section（order 1050，静态文本）；schema 描述未精简 |
 | B1/B4 界面与重放 | 部分解决 | `presentationMeta` 白名单跟随结构化字段；`client.js` 经 `tool.call.toolview` key 为 `term_run` 渲染终端卡片（前景命令 + 输出、输入输出块、展开/复制/查看调用），宿主 `presentResult` 对前景返回 `terminal` 卡片；Web 端真实渲染待目视验证（单测用假 React 校验结构与 locale 字典） |
 | C1 配置分散 | 部分解决 | 插件 `Config` 集中超时/分页/指引/隐藏工具/解释器路径等偏好；不覆写执行器配置 |
-| A1/A4/A6、B2/B3 | 未动 | A1/A4/A6 属 V2（持久 shell、`term_session`）；B2/B3 沿用宿主 |
+| A6 交互门槛高 | 部分解决 | `term_session(action)` 单一工具把 6 个 `terminal_*` 收敛为一个入口（参数/结果保持宿主字段，失败映射为带 `code` 的 `HarnessError`）；仅当宿主挂载 `ctx.terminals` 时出现（`enableSessions: "auto"`），当前 Desktop 组合未挂载终端服务，故未在真实会话中出现；与宿主 `terminal_*` 默认共存 |
+| A1/A4、B2/B3 | 未动 | A1/A4 属 V2 后续（持久 shell 封装 `enablePersistent`）；B2/B3 沿用宿主 |
 | A9 沙箱拒绝 | 部分解决 | `term_run` 结果带 `sandbox` 事实；组合声明沙箱执行器时 schema 声明 `sandbox_permissions`/`justification` 并在拒绝结果中给出同轮升级提示（与宿主 `bash` 同款文案），升级前强制执行一次 `approval.request`，仅对本次调用生效；未在真实会话中完成一次用户审批实测（当前审批策略为 never），没有沙箱执行器的组合作降级回退 |
 
 ## 已知限制
@@ -74,3 +77,4 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - 后台 job 受宿主并发上限约束（同一 Agent 最多 10 个 `running`/`stopping` job）：占满后 `run_in_background` 以 `JOB_LIMIT_REACHED` 失败；默认 `on_timeout: "promote"` 的前景调用降级为 `on_timeout: "kill"` 的普通前景执行并在结果 note 中说明；`on_timeout: "kill"` 不注册 job、不受影响。
 - 脚本解释器默认取 PATH 上的 `python`/`node`（Windows 上 `python` 可能是旧版 PATH 项），可用 `pythonPath`/`nodePath` 指定；探针失败返回 `SCRIPT_RUNTIME_UNAVAILABLE`，不回退 shell。
 - 真实宿主验证（Desktop 0.2.2-rc.5）记录在 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8；未在真实会话中实测的项已在该节列出。
+- `term_session` 依赖宿主 `ctx.terminals`（`@deepseek-ai/dsh-tool-terminal`）；当前 Desktop 0.2.2 组合未挂载该服务，工具不注册（`enableSessions: "auto"`）。需要时在组合里挂载终端工具包，或设 `enableSessions: "always"` 让加载显式失败。未对真实 PTY 做端到端验证，仅用假终端服务做单测与宿主 schema 校验。

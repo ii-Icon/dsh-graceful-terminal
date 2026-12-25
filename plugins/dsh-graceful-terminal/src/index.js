@@ -9,6 +9,7 @@
 
 import { Config, resolveConfig } from './config.js';
 import { PageStore } from './pages.js';
+import { createSessionTool } from './sessions.js';
 import { createOutputTool, createRunTool, createStateTool } from './tools.js';
 
 /** Cordis plugin name. */
@@ -30,6 +31,7 @@ export const GUIDE_TEXT = [
   'When a term_run result reports a truncated stream, call term_output with its cursor to read the next page instead of re-running the command.',
   'Call term_state when you need the session cwd, background jobs, terminal sessions, or DSH environment variable names.',
   'Background job commands on timeout are promoted to a job id; use job_output and job_kill with that job_id to follow or stop them.',
+  'For interactive programs, REPLs, or terminal state that must survive across calls, use term_session (action open, send, read, signal, close, or list); prefer term_run for one-shot commands.',
 ].join('\n');
 
 /** Prompt section placement: just after the host shell tool guidance. */
@@ -75,6 +77,16 @@ export function apply(ctx, rawConfig) {
     createOutputTool({ ctx, config, pages }),
     createStateTool({ ctx, config, pages }),
   ];
+  // `term_session` wraps the optional host terminal service. "auto" provides
+  // it only when the composition mounts that service; "always" requires it
+  // and fails the load loudly; "never" keeps the plugin to the three V1 tools.
+  const terminalsMounted = ctx.get('terminals') !== undefined;
+  if (config.enableSessions === 'always' && !terminalsMounted) {
+    throw new Error('dsh-graceful-terminal: enableSessions is "always" but the host terminal service (ctx.terminals) is not loaded; mount @deepseek-ai/dsh-tool-terminal or set enableSessions to "auto"');
+  }
+  if (config.enableSessions !== 'never' && terminalsMounted) {
+    tools.push(createSessionTool({ ctx, config, pages }));
+  }
   for (const tool of tools) {
     ctx.effect(() => ctx.tools.register(tool));
   }

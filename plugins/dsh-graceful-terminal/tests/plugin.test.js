@@ -288,6 +288,35 @@ test('apply rejects invalid configuration loudly', () => {
   const ctx = makeCtx({ shell: makeShell() });
   assert.throws(() => apply(ctx, { disableHostTools: ['run_code'] }), /off limits/);
   assert.throws(() => apply(ctx, { unknown: 1 }), /unknown config field/);
+  assert.throws(() => apply(ctx, { enableSessions: 'sometimes' }), /enableSessions must be "auto", "always", or "never"/);
+  assert.throws(() => apply(ctx, { enableSessions: 'always' }), /enableSessions is "always" but the host terminal service/);
+});
+
+test('apply registers term_session only when the host terminal service is mounted', () => {
+  const fakeTerminals = { list: () => [] };
+  const withTerminals = makeCtx({ shell: makeShell(), terminals: fakeTerminals });
+  apply(withTerminals, {});
+  assert.deepEqual(withTerminals.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state', 'term_session']);
+
+  const never = makeCtx({ shell: makeShell(), terminals: fakeTerminals });
+  apply(never, { enableSessions: 'never' });
+  assert.deepEqual(never.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state']);
+
+  const always = makeCtx({ shell: makeShell(), terminals: fakeTerminals });
+  apply(always, { enableSessions: 'always' });
+  assert.deepEqual(always.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state', 'term_session']);
+});
+
+test('term_session is absent without the terminal service and reports it at call time', async () => {
+  const ctx = makeCtx({ shell: makeShell() });
+  apply(ctx, {});
+  assert.deepEqual(ctx.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state']);
+  const { createSessionTool } = await import('../src/sessions.js');
+  const tool = createSessionTool({ ctx: makeCtx({}), config: {}, pages: {} });
+  await assert.rejects(
+    () => tool.execute({ action: 'list' }, makeExec({ id: 'a' })),
+    (error) => error instanceof ToolContextUnavailableError && /no terminal service is loaded/.test(error.message),
+  );
 });
 
 test('term_run foreground returns structured fields and pages long output', async () => {

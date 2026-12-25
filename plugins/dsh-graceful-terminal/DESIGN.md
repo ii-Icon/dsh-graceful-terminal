@@ -147,7 +147,7 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 | A3 状态靠记 | 部分解决 | `term_state` 给出 `shell`、`session_cwd`、`jobs[...]`、`terminals[...]`、`env.dsh`（变量名，只列名不列值）与 `notes` | 实测输出 `shell: workspace-write`、`session cwd: …`、`DSH_* names: DSH_HOME … DSH_WEB_URL`、`session names: DSH_SESSION_ID`；`env.dsh` 依赖宿主 `shellEnv.list()`，缺失时回退内置 6 个名字并在 `notes` 说明 |
 | A4 持久工具全有或全无 | 未动（V2 及以后） | V1 不提供持久 shell 与 reset 语义 | 持久工具行为保持宿主原样 |
 | A5 长输出与截断不友好 | 已解决 | 截断结果附 `truncated`、`cursor`、`spill_path`；`term_output(cursor, max_bytes)` 续读，按 UTF-8 字节边界分页，游标用完返回 `CURSOR_UNKNOWN` | `max_bytes:16` 输出 50 字节 → 三页 16/16/18 字节，末页 `[end of output; …]`；未知游标 `cursor is no longer available: nonexistent-cursor` |
-| A6 交互和 TTY 门槛高 | 未动（V2） | V1 不封装 `terminal_*`，`term_state` 只做只读摘要 | `term_session` 属 V2；当前 `terminals: (none)` |
+| A6 交互和 TTY 门槛高 | 部分解决 | `term_session(action)` 单一工具封装宿主 `ctx.terminals` 的 `open`/`send`/`read`/`signal`/`close`/`list`（`enableSessions`：`auto` 默认 / `always` / `never`），与宿主 `terminal_*` 共存、指引优先推荐 | 参数校验、六个 action 分派、错误映射、输出 schema 由 `tests/sessions.test.js` 与宿主校验器（假终端服务）覆盖；当前 Desktop 0.2.2 组合未挂载 `ctx.terminals`，真实会话中不出现，未对真实 PTY 端到端验证 |
 | A7 后台 job 与终端两套心智 | 已解决 | `term_run(run_in_background:true)` 返回 `job_id` 与 `note` 指引 `job_output`/`job_kill`；超时 `on_timeout:promote`（默认）在 0.2.2 上同样转成后台 job（不杀掉进程，返回 `kind: "promoted"` 与 `job_id`），读取仍走宿主 job 工具，不另造体系 | 实测立即返回 `background job term_run-…`，0.5s 后完成事件、`job_output` 读到 `status: completed, exit code: 0`；`timeout:120` 的 `node -e "setTimeout(..., 1500)"` → `still running; moved to background job term_run-c453f01e9ce24134`，约 1.5s 后完成事件带输出 `promoted job finished`，`term_state` 列出 `completed (exit code: 0)` |
 | A8 平台方言 | 部分解决 | 方言取自宿主执行器 `shell.program?.dialect`，并在结果中返回 `shell`；pwsh 修正退出码传播（`; exit $LASTEXITCODE`）与 `pwsh -Command` 不转发 stdin 的差异 | 实测 pwsh 7.7：`node -e "process.exit(3)"` 退出码 3；`shell` 命令进入结果 `shell: pwsh`；不翻译命令文本（仍由模型按方言书写） |
 | A9 沙箱升级要先撞墙 | 未动 | 沿用宿主 `sandboxPolicy` 与审批，不自动提权；结果带 `sandbox: { mode, denied }` 事实 | 沙箱拒绝/升级路径仅单元测试覆盖，未在真实 Desktop 会话实测 |
@@ -157,10 +157,10 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 | B2 两套终端 | 未动 | V1 不新增可视面板，不改 `terminal-panel` | 属 V2 评估项 |
 | B3 后台 job 列表噪音 | 未动 | 沿用宿主 `job_list` 行为 | 非 V1 范围 |
 | B4 重放标记误解析 | 部分解决 | `term_run` 的结果文本不含 `[exit code: N]` 标记，退出状态只在结构化字段与 `presentationMeta` 中传递（首行 `exit 0 · bash · …` 仍含文本表示） | 单元测试覆盖 `presentMeta` 白名单；重放卡片展示未在真实会话目视验证 |
-| C1 配置分散 | 部分解决 | 插件 `Config` 统一：`defaultTimeoutMs`、`maxTimeoutMs`、`pageSizeBytes`、`guide`、`disableHostTools`、`pythonPath`、`nodePath`、`pumpIntervalMs`；非法配置加载时失败（Standard Schema v1 校验） | 单元测试覆盖合法/非法与未知字段；执行器自身参数仍以宿主配置为准，插件不覆写 |
+| C1 配置分散 | 部分解决 | 插件 `Config` 统一：`defaultTimeoutMs`、`maxTimeoutMs`、`pageSizeBytes`、`guide`、`disableHostTools`、`pythonPath`、`nodePath`、`pumpIntervalMs`、`enableSessions`；非法配置加载时失败（Standard Schema v1 校验） | 单元测试覆盖合法/非法与未知字段；执行器自身参数仍以宿主配置为准，插件不覆写 |
 | C2 工具名冲突 | 已解决 | `term_run`/`term_output`/`term_state` 与宿主 `bash`/`pwsh` 不重名；默认通过 `agent.ctx.tools.restrict({ deny: [name] })` 逐名隐藏宿主 `bash`/`pwsh`（0.2.2 restrict 只作用于 scoped ctx），随 `tools/change` 重试，卸载时 disposer 恢复；`disableHostTools: []` 可恢复共存 | 实测当前会话工具表出现 `term_run`/`term_output`/`term_state`、无 `bash`/`pwsh`；`disableHostTools: []` 的切换与 HMR 卸载恢复仅有单元测试，未在真实会话实测 |
 
-> 汇总（V1 实测，Desktop 0.2.2-rc.5）：**已解决 5 项**——A2（输出结构化）、A5（分页续读）、A7（后台与超时 promote 统一走宿主 job）、A11（脚本免落盘）、C2（工具名与默认隐藏）；**部分解决 5 项**（方言取宿主动态值、pwsh 退出码已修，但不翻译命令文本）、A10（新增精简指引，schema 描述未精简）、B1/B4（卡片元数据已有，Web 展示未目视验证）、C1（配置集中，不覆盖执行器配置）；**未动 5 项**——A1、A4、A6（属 L2/V2），A9（仅有结构化 `sandbox` 事实，拒绝/升级路径未在真实会话验证），B2/B3（属 V2 或沿用宿主行为）。核心收益集中在「一次调用看懂结果」「长输出续读」「脚本免落盘」「单一入口」；持久/交互/可视化留在 V2。
+> 汇总（V1 实测 + V2 `term_session` 单测，Desktop 0.2.2-rc.5）：**已解决 5 项**——A2（输出结构化）、A5（分页续读）、A7（后台与超时 promote 统一走宿主 job）、A11（脚本免落盘）、C2（工具名与默认隐藏）；**部分解决 6 项**——A3（状态摘要，env 名字依赖宿主）、A6（`term_session` 单工具封装已实现，真实组合未挂载终端服务）、A8（方言取宿主动态值、pwsh 退出码已修，但不翻译命令文本）、A10（新增精简指引，schema 描述未精简）、B1/B4（卡片元数据已有，Web 展示未目视验证）、C1（配置集中，不覆盖执行器配置）；**未动 4 项**——A1、A4（属 L2/V2 后续），A9（已加同轮升级参数与提示，审批路径仅单测），B2/B3（属 V2 或沿用宿主行为）。核心收益集中在「一次调用看懂结果」「长输出续读」「脚本免落盘」「单一入口」；持久/可视化留在后续。
 
 ### 3.4 与现有工具共存的策略
 
