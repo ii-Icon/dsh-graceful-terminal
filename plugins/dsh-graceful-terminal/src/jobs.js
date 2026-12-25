@@ -95,7 +95,7 @@ export function startAttachedJob(ctx, { jobs, kind, spec, exec, label, pumpInter
     /**
      * Wait for the attached job up to the foreground budget.
      * @param {number} timeoutMs foreground wait budget.
-     * @returns {Promise<{ kind: 'settled' } | { kind: 'promoted' } | { kind: 'preparation-timeout' } | { kind: 'killed-on-timeout' } | { kind: 'aborted', error: unknown }>} wait result.
+     * @returns {Promise<{ kind: 'settled' } | { kind: 'promoted' } | { kind: 'preparation-timeout' } | { kind: 'aborted', error: unknown }>} wait result.
      */
     async wait(timeoutMs) {
       let view;

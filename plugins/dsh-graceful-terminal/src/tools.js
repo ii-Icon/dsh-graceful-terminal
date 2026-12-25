@@ -491,8 +491,7 @@ async function runTerm(ctx, config, pages, args, exec) {
         timeoutMs,
         maxBytes,
         pages,
-        stopped: waited.kind === 'killed-on-timeout' ? 'timed out' : handle.stopped(),
-        degradedTimeout: waited.kind === 'killed-on-timeout',
+        stopped: handle.stopped(),
         outcome,
       });
     }
@@ -549,7 +548,7 @@ async function runPlain(shell, request, exec, shellDialect, language, timeoutMs,
  * @param {object} input assembled pieces.
  * @returns {object} canonical foreground TermRunResult.
  */
-function finalizeForeground({ summary, duration, shellDialect, language, cwd, timeoutMs, maxBytes, pages, stopped, degradedTimeout = false, outcome }) {
+function finalizeForeground({ summary, duration, shellDialect, language, cwd, timeoutMs, maxBytes, pages, stopped, outcome }) {
   const result = {
     ...summary,
     kind: 'foreground',
@@ -559,7 +558,7 @@ function finalizeForeground({ summary, duration, shellDialect, language, cwd, ti
     cwd,
     timeout_ms: timeoutMs,
   };
-  result.timed_out = timeoutMs > 0 && (result.timed_out === true || degradedTimeout === true);
+  result.timed_out = timeoutMs > 0 && result.timed_out === true;
   if (stopped !== undefined && stopped !== 'tool call aborted') {
     result.killed = true;
     result.note = stopped;
