@@ -370,8 +370,7 @@ async function runTerm(ctx, config, pages, args, exec) {
   }, exec, sessionCwd, prologue);
   const shellDialect = shell.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash');
   const started = Date.now();
-  const jobs = ctx.get('jobs');
-  const resolvedWorkdir = (spec) => spec.workdir ?? resolveWorkdir(args.workdir, sessionCwd) ?? process.cwd();
+  const jobs = ctx.get('jobs');  const resolvedWorkdir = (spec) => spec.workdir ?? resolveWorkdir(args.workdir, sessionCwd) ?? process.cwd();
   // Background start: no foreground wait; the job owns the run.
   if (args.run_in_background === true) {
     if (jobs === undefined) {
@@ -387,9 +386,9 @@ async function runTerm(ctx, config, pages, args, exec) {
       pumpIntervalMs: config.pumpIntervalMs,
     });
     if (handle === undefined) {
-      // No job controller serves this agent: run a plain foreground execution
-      // whose timeout kills the process instead of promoting it.
-      return runPlain(shell, request, exec, shellDialect, language, timeoutMs, maxBytes, pages, started, sessionCwd, args);
+      // No job controller serves this agent, so there is no place for a
+      // background job to run and report from.
+      throw new ToolContextUnavailableError('background jobs are unavailable: no job controller serves this agent');
     }
     handle.detach();
     return {

@@ -4,7 +4,7 @@
 
 - 阶段：**V1 已实现**（纯 ESM JavaScript，无构建依赖）。源码在 `src/`，构建产物在 `lib/`（由 `scripts/build.mjs` 从 `src/` 复制生成，已加入 `.gitignore`）。
 - 构建方式：`node scripts/build.mjs`（等价于 `npm run build`）把 `src/` 复制到 `lib/`；不依赖 TypeScript、tsdown 或任何 `@deepseek-ai/*` 宿主包。原因：本机 Desktop 0.2.2-rc.5 的 profile `node_modules` 里没有 `@deepseek-ai/dsh-*` 运行期包（只有第三方插件和 `cosmokit`/`schemastery` 等），第三方插件运行期 `import` 宿主包会模块解析失败。
-- 测试：`node --test "tests/*.test.js"`（`npm test`），45 个用例覆盖配置校验、参数校验、UTF-8 分页游标、渲染与展示、插件注册与默认隐藏、后台 job / promote / abort / 回退、脚本免落盘与解释器探针。另有 `scratch/hostvalidate/check.mjs` 用 0.2.2 宿主的 `assertSupportedJsonSchema` / `validateJsonSchemaValue` 校验三个工具的输出 schema 与实际输出（全部通过）。
+- 测试：`node --test "tests/*.test.js"`（`npm test`），46 个用例覆盖配置校验、参数校验、UTF-8 分页游标、渲染与展示、插件注册与默认隐藏、后台 job / promote / abort / 回退、脚本免落盘与解释器探针。另有 `scratch/hostvalidate/check.mjs` 用 0.2.2 宿主的 `assertSupportedJsonSchema` / `validateJsonSchemaValue` 校验三个工具的输出 schema 与实际输出（全部通过）。
 - 已按设计评审确定：工具名统一 `term_*`；`disableHostTools` 默认 `["bash", "pwsh"]`（默认隐藏宿主一次性工具）；`term_state` 列出环境变量名而不列出值；`term_run` 支持 `language: "python" | "node"` + `script` 免落盘执行。
 - 其余设计问题已按推荐定稿（见 [DESIGN.md](DESIGN.md) §3.11）：`term_session` 与宿主 `terminal_*` 默认共存（指引优先推荐 `term_session`）；分页游标仅会话内有效；`enablePersistent` 默认保持 `false`；`term_run` 不注册 `timeout-policy`，由执行器与 `on_timeout` 控制；V1 只支持 `script` 经 `stdin` 执行，不提供 `inputs`/`files` 参数。
 
@@ -77,12 +77,12 @@ plugins/dsh-graceful-terminal/
 
 - **无宿主包 import**：错误类由插件自带（`HarnessError` 同名同 `code` 字段；`ToolArgsError` 带 `violations`；`ToolAbortedError` `name='AbortError'`）；`Config` 用 Standard Schema v1 而非 `@deepseek-ai/schemastery`，因为宿主的 schemastery 是 Cordis 内部依赖，第三方 profile 插件不应依赖其解析。
 - **不提供结果 `CURSOR_EXPIRED` 错误码**：规格 §3.5 只有 `CURSOR_UNKNOWN`；驱逐与 clear 后统一返回 `CURSOR_UNKNOWN`。
-- **`on_timeout` 默认 `promote`** 仅当 `ctx.jobs` 存在且能为该 Agent 启动 attached job 时生效；无 job registry 或 controller 不可用时，"promote" 回退为普通前景等待（`onExpiry: 'none'`，由执行器超时），`on_timeout: 'kill'` 时 `onExpiry: 'kill'`。
-- **`run_in_background`** 需要 `ctx.jobs`（缺→`TOOL_CONTEXT_UNAVAILABLE`）；后台结果 `ok:false`、`exit_code:null`。
+- **`on_timeout` 默认 `promote`** 仅当 `ctx.jobs` 存在、能为该 Agent 启动 attached job、且 `jobs.detach` 存在时生效。0.2.2 的 `JobRegistry` 没有 `detach()`，此时 promotion 分支不可达：超时后调用 `jobs.kill` 停掉任务，返回 `kind: "foreground"`、`timed_out: true`、`killed: true`、`signal: "SIGKILL"`；无 job registry 时同样回退为普通前景等待（`onExpiry: 'none'`，由执行器超时）。`on_timeout: 'kill'` 时 `onExpiry: 'kill'`。
+- **`run_in_background`** 需要 `ctx.jobs` 且能为该 Agent 启动 job（缺或 `JOB_CONTROLLER_UNAVAILABLE` 等→`TOOL_CONTEXT_UNAVAILABLE`）；后台结果 `ok:false`、`exit_code:null`。
 - **脚本解释器**：`pythonPath`/`nodePath` 配置优先；`node` 未配置时回退 `process.env.DSH_NODE_EXECUTABLE`（仅当以 `node` 或 `node.exe` 结尾），否则 `node`；`python` 默认 `python`。脚本执行前先以 `--version` 探针校验解释器，失败→`SCRIPT_RUNTIME_UNAVAILABLE`（不回退 shell）。prologue 按宿主方言生成（pwsh 用 `Get-Command` + `$input | Out-String | &`，bash 用 `command -v` + `cat |`）。
 - **`term_state`**：`shell` 取 `ctx.shell.program?.dialect ?? ctx.shell.sandboxMode ?? null`；`workingDirectory.ensure` 失败写入 `notes` 而不让工具失败；`env.dsh` 优先 `shellEnv.list()`（仅插件贡献），再补 `shellEnv.collect(exec)` 中未收录的 `DSH_*` 键，`collect` 不可用时回退默认内置 6 个变量名；只输出名字。
 - **`term_run` 输出 `promoted`**：`timeout_ms` 为前景等待预算（`timeout` 被 `maxTimeoutMs` 裁剪），`duration_ms` 为实际已等待时间；`stdout` 是 `jobs.read(id)` 读到的最新增量文本；若 job 已把输出写入 spill，`spill_path` 取 `read.job.output.spillPaths[0]`。
-- **`presentationMeta`**：默认卡子的元数据按 SPEC §3.4 白名单输出（不含 `timeout_ms`、`stderr` 以外的统计；`job_id` 仅在 background/promoted 出现）。
+- **`presentationMeta`**：默认卡子的元数据按 SPEC §3.4 白名单输出（`kind`、`ok`、`exit_code`、`signal`、`timed_out`、`killed`、`duration_ms`、`shell`、`language`、`cwd`、`timeout_ms`、`stdout`/`stderr` 的 `bytes` 与 `truncated`，以及 `sandbox_denied`、`job_id`）。
 
 ## 8. 真实宿主验证记录（Desktop 0.2.2-rc.5）
 
