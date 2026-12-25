@@ -15,8 +15,9 @@ import { createOutputTool, createRunTool, createStateTool } from './tools.js';
 export const name = 'graceful-terminal';
 
 /**
- * Services required before the plugin activates. `jobs`, `workingDirectory`,
- * `shellEnv`, `terminals`, and `sandboxPolicy` are optional (`ctx.get`).
+ * Services required before the plugin activates. `systemPrompt`, `jobs`,
+ * `workingDirectory`, `shellEnv`, `terminals`, and `sandboxPolicy` are
+ * optional and read through `ctx.get(name)`.
  */
 export const inject = ['tools', 'shell'];
 
@@ -54,15 +55,18 @@ export function apply(ctx, rawConfig) {
   });
 
   // Prompt guidance: a static section; retired automatically when unloaded.
-  if (config.guide) {
+  const systemPrompt = config.guide ? ctx.get('systemPrompt') : undefined;
+  if (systemPrompt !== undefined) {
     ctx.effect(() =>
-      ctx.systemPrompt.section({
+      systemPrompt.section({
         name: 'graceful-terminal.guide',
         order: GUIDE_ORDER,
         text: GUIDE_TEXT,
         retirement: GUIDE_RETIREMENT,
       }),
     );
+  } else if (config.guide) {
+    ctx.logger?.info('graceful-terminal: systemPrompt service is not loaded; prompt guidance is skipped');
   }
 
   // Tools registered on the plugin scope are inherited by every agent.
@@ -76,16 +80,36 @@ export function apply(ctx, rawConfig) {
   }
 
   // Hide superseded host one-shot shell tools per agent. `tools.restrict`
-  // requires an agent-scoped context, so each live agent gets its own
-  // restriction held by the plugin and released on agent disposal.
+  // requires an agent-scoped context and rejects names that are not registered
+  // global tools at call time (0.2.2), so only tools that currently exist are
+  // denied. Agents created before this plugin loads (or before a host tool
+  // registers) are covered again when the host registers its tools.
   if (config.disableHostTools.length > 0 && typeof ctx.on === 'function') {
-    const hideFor = (agent) => {
+    const unknownNotes = new Set();
+    const restrictName = (scoped, toolName, quiet = false) => {
+      if (typeof scoped?.restrict !== 'function') return undefined;
+      try {
+        return scoped.restrict({ deny: [toolName] });
+      } catch (error) {
+        if (!quiet && !unknownNotes.has(toolName)) {
+          unknownNotes.add(toolName);
+          ctx.logger?.info(`graceful-terminal: host tool "${toolName}" is not registered; it is not hidden (${error instanceof Error ? error.message : String(error)})`);
+        }
+        return undefined;
+      }
+    };
+    const hideFor = (agent, { quiet = false } = {}) => {
       if (hidden.has(agent)) return;
       const scoped = agent?.ctx?.tools;
       if (typeof scoped?.restrict !== 'function') return;
-      const dispose = scoped.restrict({ deny: config.disableHostTools });
+      const disposers = [];
+      for (const toolName of config.disableHostTools) {
+        const dispose = restrictName(scoped, toolName, quiet);
+        if (typeof dispose === 'function') disposers.push(dispose);
+      }
+      if (disposers.length === 0) return;
       const tracked = () => {
-        dispose();
+        for (const dispose of disposers) dispose();
         hidden.delete(agent);
         active.delete(agent);
       };
@@ -100,5 +124,10 @@ export function apply(ctx, rawConfig) {
     });
     // Cover agents that already exist when this plugin loads (HMR reload).
     for (const agent of ctx.get('agents')?.list?.() ?? []) hideFor(agent);
+    // A host tool may register after the first agent; cover those tools when
+    // the registry announces a change.
+    ctx.on('tools/change', () => {
+      for (const agent of ctx.get('agents')?.list?.() ?? []) hideFor(agent, { quiet: true });
+    });
   }
 }

@@ -148,6 +148,15 @@ function makeJobs(options = {}) {
 
 function makeCtx(services = {}) {
   const state = { tools: [], sections: [], effects: [], on: new Map(), agents: services.agents ?? [] };
+  const promptService = {
+    section(section) {
+      state.sections.push(section);
+      return () => {
+        state.sections = state.sections.filter((s) => s !== section);
+      };
+    },
+  };
+  if (services.systemPrompt === undefined) services = { ...services, systemPrompt: promptService };
   const ctx = {
     state,
     effect(fn) {
@@ -169,14 +178,7 @@ function makeCtx(services = {}) {
         };
       },
     },
-    systemPrompt: {
-      section(section) {
-        state.sections.push(section);
-        return () => {
-          state.sections = state.sections.filter((s) => s !== section);
-        };
-      },
-    },
+    systemPrompt: promptService,
     get(service) {
       return services[service];
     },
@@ -219,11 +221,13 @@ test('apply registers three tools, the guide section and hides host shell tools 
   assert.ok(GUIDE_TEXT.includes('language "python"'));
   // Agent created after load.
   for (const listener of ctx.state.on.get('agent/created') ?? []) listener({ agent });
-  assert.deepEqual(restrictions, [{ deny: ['bash', 'pwsh'] }]);
+  assert.deepEqual(restrictions, [{ deny: ['bash'] }, { deny: ['pwsh'] }]);
   assert.equal(effects.length, 1);
-  // Agent disposed: restriction released exactly once.
+  // Agent disposed: restrictions released exactly once.
   effects[0]();
-  assert.deepEqual(restrictions.slice(1), ['disposed']);
+  assert.deepEqual(restrictions.slice(2), ['disposed', 'disposed']);
+  // The host tool change event covers late-registered host tools.
+  assert.ok((ctx.state.on.get('tools/change') ?? []).length === 1);
 });
 
 test('apply covers existing agents and honours an empty disableHostTools list', () => {
@@ -239,12 +243,32 @@ test('apply covers existing agents and honours an empty disableHostTools list', 
     },
   };
   apply(withAgents, {});
-  assert.deepEqual(restricted, [{ deny: ['bash', 'pwsh'] }]);
+  assert.deepEqual(restricted, [{ deny: ['bash'] }, { deny: ['pwsh'] }]);
   const unrestricted = [];
   const ctx2 = makeCtx({ shell: makeShell(), agents: [{ id: 'b', ctx: { tools: { restrict: (f) => { unrestricted.push(f); return () => {}; } } } }] });
   apply(ctx2, { disableHostTools: [] });
   assert.deepEqual(unrestricted, []);
   assert.deepEqual(ctx2.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state']);
+});
+
+test('apply tolerates a host tool name that is not registered yet', () => {
+  const restricted = [];
+  const agent = {
+    id: 'late',
+    ctx: {
+      tools: {
+        restrict: (filter) => {
+          if (filter.deny.includes('bash')) throw new Error('tools.restrict() names unknown global tool "bash"');
+          restricted.push(filter);
+          return () => {};
+        },
+      },
+    },
+  };
+  const ctx = makeCtx({ shell: makeShell(), agents: [] });
+  apply(ctx, {});
+  for (const listener of ctx.state.on.get('agent/created') ?? []) listener({ agent });
+  assert.deepEqual(restricted, [{ deny: ['pwsh'] }]);
 });
 
 test('apply skips the guide section when guide is false and tolerates a missing restrict', () => {
