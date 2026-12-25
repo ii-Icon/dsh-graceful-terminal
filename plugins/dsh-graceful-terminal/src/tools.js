@@ -6,13 +6,13 @@
  * @module dsh-graceful-terminal/tools
  */
 
-import { CursorUnknownError, HarnessError, ScriptRuntimeUnavailableError, ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from './errors.js';
+import { CursorUnknownError, HarnessError, SandboxEscalationError, ScriptRuntimeUnavailableError, ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from './errors.js';
 import { jobDeltaText, startAttachedJob } from './jobs.js';
 import { PageStore } from './pages.js';
 import { presentRunCall, presentRunResult, renderOutputPage, renderRunResult, renderState } from './render.js';
 import { assertScriptRuntime, executableFor } from './runtime.js';
 import { scriptPrologue } from './scripts.js';
-import { buildShellRequest, ensureSessionCwd, mapAbort, resolveWorkdir, summarizeResult } from './shell.js';
+import { ESCALATION_TARGETS, approveEscalation, buildShellRequest, ensureSessionCwd, escalationAvailable, mapAbort, resolveSandboxPolicy, resolveWorkdir, sandboxModeOf, summarizeResult, validateEscalationArgs } from './shell.js';
 
 const LANGUAGES = ['shell', 'python', 'node'];
 
@@ -27,9 +27,10 @@ const LANGUAGES = ['shell', 'python', 'node'];
  * Validate one term_run argument object; mirrors the JSON Schema the model
  * sees so hand-written arguments get the same path-qualified violations.
  * @param {unknown} args raw model arguments.
+ * @param {readonly string[]} [escalationTargets] escalation modes this composition advertises; empty or omitted hides the escalation fields.
  * @returns {{ args?: object, violations: string[] }} parsed arguments or violations.
  */
-export function validateRunArgs(args) {
+export function validateRunArgs(args, escalationTargets = []) {
   /** @type {string[]} */
   const violations = [];
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
@@ -56,7 +57,6 @@ export function validateRunArgs(args) {
   }
   checkString(record, 'workdir', violations, {});
   checkString(record, 'stdin', violations, {});
-  checkString(record, 'description', violations, {});
   checkPositive(record, 'timeout', violations);
   checkPositiveInteger(record, 'max_bytes', violations);
   if (record.on_timeout !== undefined && record.on_timeout !== 'promote' && record.on_timeout !== 'kill') {
@@ -64,6 +64,22 @@ export function validateRunArgs(args) {
   }
   if (record.run_in_background !== undefined && typeof record.run_in_background !== 'boolean') {
     violations.push('$.run_in_background: expected a boolean');
+  }
+  if (record.sandbox_permissions === undefined) {
+    if (record.justification !== undefined) {
+      violations.push('$.justification: only valid together with sandbox_permissions');
+    }
+  } else if (escalationTargets.length === 0) {
+    violations.push('$.sandbox_permissions: not available in this composition (no sandboxing executor to escalate)');
+  } else {
+    if (typeof record.sandbox_permissions !== 'string' || !escalationTargets.includes(record.sandbox_permissions)) {
+      violations.push(`$.sandbox_permissions: expected one of ${escalationTargets.map((m) => JSON.stringify(m)).join(', ')}`);
+    }
+    if (record.justification === undefined) {
+      violations.push('$.justification: required together with sandbox_permissions');
+    } else if (typeof record.justification !== 'string' || record.justification.trim().length === 0) {
+      violations.push('$.justification: expected a non-empty string');
+    }
   }
   if (violations.length > 0) return { violations };
   return {
@@ -79,6 +95,8 @@ export function validateRunArgs(args) {
       on_timeout: record.on_timeout,
       max_bytes: record.max_bytes,
       run_in_background: record.run_in_background === true,
+      sandbox_permissions: record.sandbox_permissions,
+      justification: record.justification,
     },
   };
 }
@@ -94,6 +112,8 @@ const RUN_ARG_KEYS = new Set([
   'max_bytes',
   'stdin',
   'run_in_background',
+  'sandbox_permissions',
+  'justification',
 ]);
 
 /**
@@ -288,6 +308,35 @@ const RUN_PARAMETERS = {
   },
 };
 
+/** The escalation fields, advertised only when the composition confines commands. */
+const ESCALATION_PARAMETERS = {
+  sandbox_permissions: {
+    type: 'string',
+    enum: [...ESCALATION_TARGETS],
+    description: 'The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval.',
+  },
+  justification: {
+    type: 'string',
+    description: 'Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access. Use the language of the user\'s current request.',
+  },
+};
+
+/**
+ * Build the `term_run` parameters for the composition: the escalation pair
+ * is advertised only when a confining executor is mounted, the same rule
+ * `dsh-tool-bash` applies.
+ * @param {boolean} escalation whether escalation fields are available.
+ * @returns {object} raw JSON Schema for the tool parameters.
+ */
+export function runParameters(escalation) {
+  return {
+    ...RUN_PARAMETERS,
+    properties: escalation === true
+      ? { ...RUN_PARAMETERS.properties, ...ESCALATION_PARAMETERS }
+      : { ...RUN_PARAMETERS.properties },
+  };
+}
+
 /**
  * Build the `term_run` tool definition.
  * @param {ToolOptions} options plugin services and state.
@@ -295,20 +344,22 @@ const RUN_PARAMETERS = {
  */
 export function createRunTool(options) {
   const { ctx, config, pages } = options;
+  const shell = ctx.get('shell');
+  const escalation = escalationAvailable(shell) ? [...ESCALATION_TARGETS] : [];
   return {
     name: 'term_run',
     description:
       'Run a shell command, or a python/node script passed inline. Returns a structured result: ok, exit code, signal, timeout and kill flags, duration, cwd, page-cursor stdout/stderr chunks, and sandbox denial facts. Prefer this over writing one-off script files.',
-    parameters: RUN_PARAMETERS,
+    parameters: runParameters(escalation.length > 0),
     output: {
       schema: RUN_RESULT_SCHEMA,
-      render: (_args, value) => [{ type: 'text', text: renderRunResult(value) }],
-      presentationMeta: (_args, value) => presentMeta(value),
+      render: (_args, value) => [{ type: 'text', text: renderRunResult(value, { escalationAdvertised: escalation.length > 0 }) }],
+      presentationMeta: (_args, value) => presentMeta(value, escalation.length > 0),
     },
     presentCall: presentRunCall,
     presentResult: presentRunResult,
     async execute(args, exec) {
-      const { args: parsed, violations } = validateRunArgs(args);
+      const { args: parsed, violations } = validateRunArgs(args, escalation);
       if (parsed === undefined) throw new ToolArgsError(violations);
       return runTerm(ctx, config, pages, parsed, exec);
     },
@@ -317,11 +368,14 @@ export function createRunTool(options) {
 
 /**
  * Replayable presentation metadata: only stable JSON-compatible fields, no
- * text bodies, cursors, or spill paths.
+ * text bodies, cursors, or spill paths. Records that the composition offered
+ * escalation so the Web card can show the same-attempt hint from persisted
+ * metadata without re-deriving composition state.
  * @param {object} value a term_run result.
+ * @param {boolean} [escalationAdvertised] whether the composition advertised escalation.
  * @returns {object} JSON-compatible metadata.
  */
-export function presentMeta(value) {
+export function presentMeta(value, escalationAdvertised = false) {
   return {
     kind: value.kind,
     ok: value.ok,
@@ -338,6 +392,7 @@ export function presentMeta(value) {
     stderr: { bytes: value.stderr?.bytes ?? 0, truncated: value.stderr?.truncated ?? false },
     ...(value.sandbox !== undefined ? { sandbox_denied: value.sandbox.denied === true } : {}),
     ...(value.job_id !== undefined ? { job_id: value.job_id } : {}),
+    ...(escalationAdvertised === true ? { escalation_available: true } : {}),
   };
 }
 
@@ -356,6 +411,29 @@ async function runTerm(ctx, config, pages, args, exec) {
     throw new ToolContextUnavailableError('term_run requires the shell executor service (load @deepseek-ai/dsh-shell in this composition)');
   }
   if (exec.signal?.aborted === true) throw new ToolAbortedError(exec.signal.reason);
+  // Escalation runs through the host approval service BEFORE any execution;
+  // the approved mode applies to this call only. Nothing runs when the
+  // approval is rejected, cancelled, or unavailable.
+  let approvedPolicy = resolveSandboxPolicy(ctx, exec);
+  if (args.sandbox_permissions !== undefined) {
+    if (!escalationAvailable(shell)) {
+      throw new SandboxEscalationError(
+        'sandbox_permissions is not available in this composition (no sandboxing executor to escalate)',
+        'SANDBOX_ESCALATION_UNAVAILABLE',
+      );
+    }
+    validateEscalationArgs(args.sandbox_permissions, args.justification);
+    const effectiveMode = approvedPolicy?.mode;
+    if (effectiveMode === undefined) {
+      throw new SandboxEscalationError(
+        'sandbox_permissions is not available in this composition (no sandboxing executor to escalate)',
+        'SANDBOX_ESCALATION_UNAVAILABLE',
+      );
+    }
+    if (args.sandbox_permissions !== effectiveMode) {
+      approvedPolicy = await approveEscalation(ctx, shell, exec, args.sandbox_permissions, args.justification, approvedPolicy);
+    }
+  }
   const language = args.language;
   const timeoutMs = Math.min(args.timeout ?? config.defaultTimeoutMs, config.maxTimeoutMs);
   const maxBytes = args.max_bytes ?? config.pageSizeBytes;
@@ -371,7 +449,8 @@ async function runTerm(ctx, config, pages, args, exec) {
     dialect: shellDialect,
     timeoutMs,
     onTimeout: args.on_timeout ?? 'promote',
-  }, exec, sessionCwd, prologue);
+  }, exec, sessionCwd, prologue, approvedPolicy);
+  const escalationAdvertised = escalationAvailable(shell);
   const started = Date.now();
   const jobs = ctx.get('jobs');
   const resolvedWorkdir = (spec) => spec.workdir ?? resolveWorkdir(args.workdir, sessionCwd) ?? process.cwd();
@@ -445,11 +524,12 @@ async function runTerm(ctx, config, pages, args, exec) {
           started,
           sessionCwd,
           { ...args, on_timeout: 'kill' },
+          escalationAdvertised,
         );
-        return {
-          ...result,
-          note: 'background job limit reached; ran without promotion and stopped at the deadline',
-        };
+        const final = { ...result, note: 'background job limit reached; ran without promotion and stopped at the deadline' };
+        return escalationAdvertised
+          ? { ...final, sandbox: { mode: sandboxModeOf(result) ?? shell.sandboxMode, denied: false } }
+          : final;
       }
       // No job controller serves this agent: fall through to the plain path.
     } else {
@@ -504,6 +584,7 @@ async function runTerm(ctx, config, pages, args, exec) {
           stdout: emptyChunk(),
           stderr: emptyChunk(),
           note: 'timed out before the process started',
+          ...(escalationAdvertised ? { sandbox: { mode: spec.sandboxPolicy?.mode ?? shell.sandboxMode, denied: false } } : {}),
         };
       }
       if (failure !== undefined) throw failure;
@@ -522,11 +603,14 @@ async function runTerm(ctx, config, pages, args, exec) {
         pages,
         stopped: handle.stopped(),
         outcome,
+        shell,
+        policyMode: spec.sandboxPolicy?.mode,
+        escalationAdvertised,
       });
     }
   }
   // Plain foreground execution (no job registry, kill policy, or no controller).
-  return runPlain(shell, request, exec, shellDialect, language, timeoutMs, maxBytes, pages, started, sessionCwd, args);
+  return runPlain(shell, request, exec, shellDialect, language, timeoutMs, maxBytes, pages, started, sessionCwd, args, escalationAdvertised);
 }
 
 /**
@@ -545,9 +629,10 @@ async function runTerm(ctx, config, pages, args, exec) {
  * @param {number} started start timestamp.
  * @param {string | undefined} sessionCwd session working directory.
  * @param {object} args validated arguments.
+ * @param {boolean} escalationAdvertised whether the composition advertises sandbox escalation.
  * @returns {Promise<object>} canonical TermRunResult.
  */
-async function runPlain(shell, request, exec, shellDialect, language, timeoutMs, maxBytes, pages, started, sessionCwd, args) {
+async function runPlain(shell, request, exec, shellDialect, language, timeoutMs, maxBytes, pages, started, sessionCwd, args, escalationAdvertised = false) {
   const killsAtDeadline = (args.on_timeout ?? 'promote') === 'kill';
   let spec;
   try {
@@ -569,7 +654,21 @@ async function runPlain(shell, request, exec, shellDialect, language, timeoutMs,
   if (result.aborted === true) throw new ToolAbortedError(exec.signal.reason);
   const summary = summarizeResult(result);
   const cwd = spec.workdir ?? resolveWorkdir(args.workdir, sessionCwd) ?? process.cwd();
-  return finalizeForeground({ summary, duration: Date.now() - started, shellDialect, language, cwd, timeoutMs, maxBytes, pages, stopped: undefined, outcome: undefined });
+  return finalizeForeground({
+    summary,
+    duration: Date.now() - started,
+    shellDialect,
+    language,
+    cwd,
+    timeoutMs,
+    maxBytes,
+    pages,
+    stopped: undefined,
+    outcome: undefined,
+    shell,
+    policyMode: spec.sandboxPolicy?.mode,
+    escalationAdvertised,
+  });
 }
 
 /**
@@ -577,7 +676,21 @@ async function runPlain(shell, request, exec, shellDialect, language, timeoutMs,
  * @param {object} input assembled pieces.
  * @returns {object} canonical foreground TermRunResult.
  */
-function finalizeForeground({ summary, duration, shellDialect, language, cwd, timeoutMs, maxBytes, pages, stopped, outcome }) {
+function finalizeForeground({
+  summary,
+  duration,
+  shellDialect,
+  language,
+  cwd,
+  timeoutMs,
+  maxBytes,
+  pages,
+  stopped,
+  outcome,
+  shell,
+  policyMode,
+  escalationAdvertised,
+}) {
   const result = {
     ...summary,
     kind: 'foreground',
@@ -587,6 +700,13 @@ function finalizeForeground({ summary, duration, shellDialect, language, cwd, ti
     cwd,
     timeout_ms: timeoutMs,
   };
+  // Advertised compositions report the mode an execution ran under even when
+  // the executor reported no sandbox facts, so every foreground result carries
+  // shape-stable `sandbox` facts once escalation is advertised.
+  if (result.sandbox === undefined && escalationAdvertised === true) {
+    const mode = policyMode ?? shell?.sandboxMode;
+    if (mode !== undefined) result.sandbox = { mode, denied: false };
+  }
   result.timed_out = timeoutMs > 0 && result.timed_out === true;
   if (stopped !== undefined && stopped !== 'tool call aborted') {
     result.killed = true;

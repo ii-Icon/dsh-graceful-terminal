@@ -41,7 +41,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 
 | 工具 | 说明 |
 |---|---|
-| `term_run` | 执行一条命令或一段脚本，返回结构化结果；支持 `language`（`shell`/`python`/`node`）、`command`/`script`、`workdir`、`timeout`、`on_timeout`（`promote`/`kill`）、`max_bytes`、`stdin`（仅 shell） |
+| `term_run` | 执行一条命令或一段脚本，返回结构化结果；支持 `language`（`shell`/`python`/`node`）、`command`/`script`、`workdir`、`timeout`、`on_timeout`（`promote`/`kill`）、`max_bytes`、`stdin`（仅 shell）；组合有沙箱执行器时另有 `sandbox_permissions` + `justification`（一次性同轮升级，需用户审批，见下） |
 | `term_output` | 用 `cursor` 续读截断输出的一页 |
 | `term_state` | 返回当前 Agent 的 shell 方言、session cwd、后台 job、终端会话摘要，以及环境变量名清单（`env.dsh`/`env.session`） |
 
@@ -61,13 +61,15 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | A10 提示词臃肿 | 部分解决 | 新增精简指引 section（order 1050，静态文本）；schema 描述未精简 |
 | B1/B4 界面与重放 | 部分解决 | `presentationMeta` 白名单跟随结构化字段；Web 卡片展示未目视验证 |
 | C1 配置分散 | 部分解决 | 插件 `Config` 集中超时/分页/指引/隐藏工具/解释器路径等偏好；不覆写执行器配置 |
-| A1/A4/A6/A9、B2/B3 | 未动 | A1/A4/A6 属 V2（持久 shell、`term_session`）；A9 仅带 `sandbox` 事实，未实测拒绝/升级；B2/B3 沿用宿主 |
+| A1/A4/A6、B2/B3 | 未动 | A1/A4/A6 属 V2（持久 shell、`term_session`）；B2/B3 沿用宿主 |
+| A9 沙箱拒绝 | 部分解决 | `term_run` 结果带 `sandbox` 事实；组合声明沙箱执行器时 schema 声明 `sandbox_permissions`/`justification` 并在拒绝结果中给出同轮升级提示（与宿主 `bash` 同款文案），升级前强制执行一次 `approval.request`，仅对本次调用生效；未在真实会话中完成一次用户审批实测（当前审批策略为 never），没有沙箱执行器的组合作降级回退 |
 
 ## 已知限制
 
 - 安装前需先 `node scripts/build.mjs` 生成 `lib/`；运行期不依赖任何宿主 `@deepseek-ai/*` 包，错误类与 Config 校验自带（见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §7）。
 - 公开 API 以运行中 DSH 的 0.2.2-rc.5 为准；源码参考版本为 0.4.0-alpha.1。V1 未使用实验 API（`terminal_*`、`run_code`）。
 - 不修改宿主的沙箱、审批、`ctx.shell`/`ctx.terminals`/`ctx.jobs` 语义，也不接管用户手动终端。
+- `sandbox_permissions` 与宿主 `dsh-tool-bash` 同规则：只在执行器声明默认沙箱模式（`shell.sandboxMode`）时出现在 `term_run` schema 中；同模式不审批直接放行，更宽模式需 `approval.request` 返回 `allowed-once`（`rejected`/`cancelled`/`unavailable` 都失败且不启动进程）；批准后的模式仅用于本次调用，不改变会话常驻策略。当前审批策略为 never 时没有真实审批通道，升级路径只由单元测试覆盖。
 - 默认隐藏 `bash`/`pwsh` 通过 `agent.ctx.tools.restrict({ deny: [name] })` 逐名应用，只在工具存在时生效，`tools/change` 时重试；设 `disableHostTools: []` 恢复共存。
 - 后台 job 受宿主并发上限约束（同一 Agent 最多 10 个 `running`/`stopping` job）：占满后 `run_in_background` 以 `JOB_LIMIT_REACHED` 失败；默认 `on_timeout: "promote"` 的前景调用降级为 `on_timeout: "kill"` 的普通前景执行并在结果 note 中说明；`on_timeout: "kill"` 不注册 job、不受影响。
 - 脚本解释器默认取 PATH 上的 `python`/`node`（Windows 上 `python` 可能是旧版 PATH 项），可用 `pythonPath`/`nodePath` 指定；探针失败返回 `SCRIPT_RUNTIME_UNAVAILABLE`，不回退 shell。

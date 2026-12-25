@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { apply, Config, GUIDE_TEXT, inject, name } from '../src/index.js';
-import { CursorUnknownError, HarnessError, ScriptRuntimeUnavailableError, ToolArgsError, ToolContextUnavailableError } from '../src/errors.js';
+import { CursorUnknownError, HarnessError, SandboxEscalationError, ScriptRuntimeUnavailableError, ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from '../src/errors.js';
 import { PageStore } from '../src/pages.js';
 import { executableFor, probeCommand } from '../src/runtime.js';
 import { quoteProgram, scriptPrologue } from '../src/scripts.js';
@@ -41,7 +41,7 @@ function makeShell(result = hostResult(), options = {}) {
   return {
     calls,
     program: { dialect: options.dialect ?? 'bash', executable: 'bash' },
-    sandboxMode: undefined,
+    sandboxMode: options.sandboxMode,
     resolve(request) {
       const spec = {
         command: request.command,
@@ -637,4 +637,183 @@ test('term_state reports a cwd failure as a note instead of failing', async () =
 test('default config hides bash and pwsh; empty list restores coexistence', () => {
   assert.deepEqual(DEFAULT_CONFIG.disableHostTools, ['bash', 'pwsh']);
   assert.equal(validateRunArgs({ description, command: 'x' }).violations.length, 0);
+});
+
+test('term_run schema advertises the escalation pair only when the executor confines commands', () => {
+  const confined = createRunTool({ ctx: makeCtx({ shell: makeShell(hostResult(), { sandboxMode: 'workspace-write' }) }), config: resolveConfig({}), pages: new PageStore() });
+  assert.ok(['workspace-write', 'danger-full-access'].includes(confined.parameters.properties.sandbox_permissions.enum[1]));
+  assert.deepEqual(confined.parameters.properties.sandbox_permissions.enum, ['workspace-write', 'danger-full-access']);
+  assert.equal(typeof confined.parameters.properties.justification.description, 'string');
+  assert.equal(confined.parameters.required.includes('sandbox_permissions'), false);
+  const free = createRunTool({ ctx: makeCtx({ shell: makeShell() }), config: resolveConfig({}), pages: new PageStore() });
+  assert.equal('sandbox_permissions' in free.parameters.properties, false);
+  assert.equal('justification' in free.parameters.properties, false);
+});
+
+test('term_run asks the approval service once for a wider mode and runs the approved policy', async () => {
+  const requests = [];
+  const result = hostResult({ stdout: { text: 'written\n', truncated: false } });
+  const shell = makeShell(result, { sandboxMode: 'workspace-write' });
+  const standing = { mode: 'workspace-write' };
+  const ctx = makeCtx({
+    shell,
+    sandboxPolicy: { resolve: () => standing },
+    approval: {
+      request: async (request) => {
+        requests.push(request);
+        return 'allowed-once';
+      },
+    },
+  });
+  const agent = { id: 's-1', session: { header: { id: 's-1' } } };
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  const out = await tool.execute(
+    { description, command: 'touch /outside/file', sandbox_permissions: 'danger-full-access', justification: 'The build writes into /outside.' },
+    makeExec(agent),
+  );
+  assert.equal(out.ok, true);
+  assert.equal(out.sandbox.mode, 'danger-full-access');
+  assert.equal(out.sandbox.denied, false);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].toolName, 'term_run');
+  assert.equal(requests[0].agent, agent);
+  assert.equal(requests[0].callId, 'call-1');
+  assert.match(requests[0].reason, /escalate sandbox to danger-full-access: The build writes into \/outside\./);
+  assert.equal(requests[0].displayReason.en, 'Allow this command to run with danger-full-access sandbox access? Reason: The build writes into /outside.');
+  assert.equal(shell.calls.length, 1);
+  assert.equal(shell.calls[0].sandboxPolicy.mode, 'danger-full-access');
+  // The standing policy is untouched for the next call.
+  assert.equal(standing.mode, 'workspace-write');
+});
+
+test('term_run escalation stays denied and starts nothing on rejection, cancellation or missing approval', async () => {
+  const run = async (approval, args = { sandbox_permissions: 'danger-full-access', justification: 'Need wider access.' }) => {
+    const shell = makeShell(hostResult(), { sandboxMode: 'workspace-write' });
+    const ctx = makeCtx({ shell, sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) }, approval });
+    const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+    return { tool, shell, exec: makeExec({ id: 's-1', session: { header: { id: 's-1' } } }), args };
+  };
+  const rejected = await run({ request: async () => 'rejected' });
+  await assert.rejects(
+    () => rejected.tool.execute({ description, command: 'touch /outside/x', ...rejected.args }, rejected.exec),
+    (error) => error instanceof SandboxEscalationError && error.code === 'SANDBOX_ESCALATION_REJECTED' && /user rejected/.test(error.message),
+  );
+  assert.equal(rejected.shell.calls.length, 0);
+
+  const unavailable = await run(undefined);
+  await assert.rejects(
+    () => unavailable.tool.execute({ description, command: 'touch /outside/x', ...unavailable.args }, unavailable.exec),
+    (error) => error instanceof SandboxEscalationError && error.code === 'SANDBOX_ESCALATION_UNAVAILABLE' && /no approval service/.test(error.message),
+  );
+  assert.equal(unavailable.shell.calls.length, 0);
+
+  const channelGone = await run({ request: async () => 'unavailable' });
+  await assert.rejects(
+    () => channelGone.tool.execute({ description, command: 'touch /outside/x', ...channelGone.args }, channelGone.exec),
+    (error) => error instanceof SandboxEscalationError && error.code === 'SANDBOX_ESCALATION_UNAVAILABLE' && /no approval channel/.test(error.message),
+  );
+  assert.equal(channelGone.shell.calls.length, 0);
+
+  const cancelled = await run({ request: async () => 'cancelled' });
+  cancelled.exec.controller.abort('user cancelled');
+  await assert.rejects(
+    () => cancelled.tool.execute({ description, command: 'touch /outside/x', ...cancelled.args }, cancelled.exec),
+    (error) => error instanceof SandboxEscalationError ? error.code === 'SANDBOX_ESCALATION_CANCELLED' : error instanceof ToolAbortedError,
+  );
+  assert.equal(cancelled.shell.calls.length, 0);
+});
+
+test('term_run escalation requests a strictly wider mode or stays refused before approval', async () => {
+  const requests = [];
+  const make = (options) => createRunTool({
+    ctx: makeCtx({
+      shell: makeShell(hostResult(), options),
+      sandboxPolicy: { resolve: () => ({ mode: options.standingMode ?? 'workspace-write' }) },
+      approval: { request: async (request) => { requests.push(request); return 'allowed-once'; } },
+    }),
+    config: resolveConfig({}),
+    pages: new PageStore(),
+  });
+  const exec = makeExec({ id: 's-1', session: { header: { id: 's-1' } } });
+  // Repeating the standing mode needs no approval and runs under it.
+  const same = await make({ sandboxMode: 'workspace-write', standingMode: 'workspace-write' })
+    .execute({ description, command: 'touch /x', sandbox_permissions: 'workspace-write', justification: 'Keep the standing workspace mode.' }, exec);
+  assert.equal(same.ok, true);
+  assert.equal(requests.length, 0);
+  // A narrower target is not a valid escalation from damage-full-access.
+  await assert.rejects(
+    () => make({ sandboxMode: 'danger-full-access', standingMode: 'danger-full-access' })
+      .execute({ description, command: 'touch /x', sandbox_permissions: 'workspace-write', justification: 'Try a narrower mode.' }, exec),
+    (error) => error instanceof SandboxEscalationError && error.code === 'SANDBOX_ESCALATION_INVALID_ARGUMENT' && /not strictly wider/.test(error.message),
+  );
+  // No confining executor: the escalation pair is not advertised or accepted.
+  await assert.rejects(
+    () => make({ sandboxMode: undefined })
+      .execute({ description, command: 'touch /x', sandbox_permissions: 'workspace-write', justification: 'Write outside the workspace.' }, exec),
+    (error) => error instanceof ToolArgsError,
+  );
+  // Missing justification and an empty one fail validation before approval.
+  await assert.rejects(
+    () => make({ sandboxMode: 'workspace-write' })
+      .execute({ description, command: 'touch /x', sandbox_permissions: 'danger-full-access' }, exec),
+    (error) => error instanceof ToolArgsError && error.violations.includes('$.justification: required together with sandbox_permissions'),
+  );
+  await assert.rejects(
+    () => make({ sandboxMode: 'workspace-write' })
+      .execute({ description, command: 'touch /x', sandbox_permissions: 'danger-full-access', justification: '   ' }, exec),
+    (error) => error instanceof ToolArgsError && error.violations.includes('$.justification: expected a non-empty string'),
+  );
+  // A read-only standing policy may go to workspace-write; the approval is asked once.
+  await make({ sandboxMode: 'read-only', standingMode: 'read-only' })
+    .execute({ description, command: 'touch /x', sandbox_permissions: 'workspace-write', justification: 'Write files in the workspace.' }, exec);
+  assert.equal(requests.length, 1);
+});
+
+test('term_run repeats the standing mode without approval and reports the denial hint only when advertised', async () => {
+  const requests = [];
+  let responses = 0;
+  const shell = makeShell(() => {
+    responses += 1;
+    return responses === 1
+      ? hostResult({ sandbox: { mode: 'workspace-write', denied: true }, stdout: { text: '', truncated: false } })
+      : hostResult({ sandbox: { mode: 'danger-full-access', denied: false } });
+  }, { sandboxMode: 'workspace-write' });
+  const ctx = makeCtx({
+    shell,
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
+    approval: { request: async (request) => { requests.push(request); return 'allowed-once'; } },
+  });
+  const agent = { id: 's-1', session: { header: { id: 's-1' } } };
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  const denied = await tool.execute({ description, command: 'touch /outside/x' }, makeExec(agent));
+  assert.equal(denied.sandbox.denied, true);
+  const text = tool.output.render({}, denied)[0].text;
+  assert.match(text, /^\[sandbox: escalation available — retry this exact command once/m);
+  assert.equal(tool.output.presentationMeta({}, denied).escalation_available, true);
+  // Retry with the standing mode: no approval round and the standing policy passes through.
+  const same = await tool.execute({ description, command: 'touch /outside/x', sandbox_permissions: 'workspace-write', justification: 'No wider mode needed here.' }, makeExec(agent));
+  assert.equal(same.ok, true);
+  assert.equal(requests.length, 0);
+  assert.equal(shell.calls[1].sandboxPolicy.mode, 'workspace-write');
+});
+
+test('term_run records the approved mode in the result and pages it back on a plain fallback', async () => {
+  const shell = makeShell(hostResult({ stdout: { text: 'ok\n', truncated: false } }), { sandboxMode: 'workspace-write' });
+  const jobs = makeJobs({ limitReached: true });
+  const ctx = makeCtx({
+    shell,
+    jobs,
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
+    approval: { request: async () => 'allowed-once' },
+  });
+  const agent = { id: 's-1', session: { header: { id: 's-1' } } };
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  const out = await tool.execute(
+    { description, command: 'touch /outside/x', sandbox_permissions: 'danger-full-access', justification: 'Write outside the workspace.' },
+    makeExec(agent),
+  );
+  assert.equal(out.kind, 'foreground');
+  assert.match(out.note, /background job limit reached/);
+  assert.equal(out.sandbox.mode, 'danger-full-access');
+  assert.equal(shell.calls[0].sandboxPolicy.mode, 'danger-full-access');
 });

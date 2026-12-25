@@ -47,6 +47,26 @@ test('validateRunArgs reports path-qualified violations', () => {
   assert.deepEqual(notObject.violations, ['$: expected an object']);
 });
 
+test('validateRunArgs accepts escalation fields with advertised modes and rejects their misuse', () => {
+  const targets = ['workspace-write', 'danger-full-access'];
+  const ok = validateRunArgs({ description, command: 'echo hi', sandbox_permissions: 'danger-full-access', justification: 'Need to write outside the workspace.' }, targets);
+  assert.deepEqual(ok.violations, []);
+  assert.equal(ok.args.sandbox_permissions, 'danger-full-access');
+  assert.equal(ok.args.justification, 'Need to write outside the workspace.');
+  // Hidden when the composition advertises nothing.
+  const hidden = validateRunArgs({ description, command: 'echo hi', sandbox_permissions: 'workspace-write', justification: 'x' });
+  assert.ok(hidden.violations.includes('$.sandbox_permissions: not available in this composition (no sandboxing executor to escalate)'));
+  // Pairing, enum and non-empty justification.
+  const noJustification = validateRunArgs({ description, command: 'echo hi', sandbox_permissions: 'workspace-write' }, targets);
+  assert.ok(noJustification.violations.includes('$.justification: required together with sandbox_permissions'));
+  const emptyJustification = validateRunArgs({ description, command: 'echo hi', sandbox_permissions: 'workspace-write', justification: '   ' }, targets);
+  assert.ok(emptyJustification.violations.includes('$.justification: expected a non-empty string'));
+  const aloneJustification = validateRunArgs({ description, command: 'echo hi', justification: 'because' }, targets);
+  assert.ok(aloneJustification.violations.includes('$.justification: only valid together with sandbox_permissions'));
+  const badMode = validateRunArgs({ description, command: 'echo hi', sandbox_permissions: 'read-only', justification: 'x' }, targets);
+  assert.ok(badMode.violations.some((v) => v.startsWith('$.sandbox_permissions: expected one of')));
+});
+
 test('ToolArgsError carries the violation list and INVALID_ARGS code', () => {
   const error = new ToolArgsError(['$.command: required']);
   assert.equal(error.code, 'INVALID_ARGS');

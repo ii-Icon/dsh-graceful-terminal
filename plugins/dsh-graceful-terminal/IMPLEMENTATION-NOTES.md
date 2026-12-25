@@ -4,7 +4,7 @@
 
 - 阶段：**V1 已实现**（纯 ESM JavaScript，无构建依赖）。源码在 `src/`，构建产物在 `lib/`（由 `scripts/build.mjs` 从 `src/` 复制生成，已加入 `.gitignore`）。
 - 构建方式：`node scripts/build.mjs`（等价于 `npm run build`）把 `src/` 复制到 `lib/`；不依赖 TypeScript、tsdown 或任何 `@deepseek-ai/*` 宿主包。原因：本机 Desktop 0.2.2-rc.5 的 profile `node_modules` 里没有 `@deepseek-ai/dsh-*` 运行期包（只有第三方插件和 `cosmokit`/`schemastery` 等），第三方插件运行期 `import` 宿主包会模块解析失败。
-- 测试：`node --test "tests/*.test.js"`（`npm test`），46 个用例覆盖配置校验、参数校验、UTF-8 分页游标、渲染与展示、插件注册与默认隐藏、后台 job / promote / abort / 回退、脚本免落盘与解释器探针。另有 `scratch/hostvalidate/check.mjs` 用 0.2.2 宿主的 `assertSupportedJsonSchema` / `validateJsonSchemaValue` 校验三个工具的输出 schema 与实际输出（全部通过）。
+- 测试：`node --test "tests/*.test.js"`（`npm test`），59 个用例覆盖配置校验、参数校验（含升级参数成对/枚举/空 justification 规则）、UTF-8 分页游标、渲染与展示（含升级提示与 `escalation_available` 元数据）、插件注册与默认隐藏、后台 job / promote / abort / 回退、脚本免落盘与解释器探针、以及升级审批编排（批准/拒绝/取消/不可用/非更宽/同模式免审批/名额占满降级下的批准策略透传）。另有 `scratch/hostvalidate/check.mjs` 用 0.2.2 宿主的 `assertSupportedJsonSchema` / `validateJsonSchemaValue` 校验三个工具的输出 schema 与实际输出（全部通过）。
 - 已按设计评审确定：工具名统一 `term_*`；`disableHostTools` 默认 `["bash", "pwsh"]`（默认隐藏宿主一次性工具）；`term_state` 列出环境变量名而不列出值；`term_run` 支持 `language: "python" | "node"` + `script` 免落盘执行。
 - 其余设计问题已按推荐定稿（见 [DESIGN.md](DESIGN.md) §3.11）：`term_session` 与宿主 `terminal_*` 默认共存（指引优先推荐 `term_session`）；分页游标仅会话内有效；`enablePersistent` 默认保持 `false`；`term_run` 不注册 `timeout-policy`，由执行器与 `on_timeout` 控制；V1 只支持 `script` 经 `stdin` 执行，不提供 `inputs`/`files` 参数。
 
@@ -83,7 +83,12 @@ plugins/dsh-graceful-terminal/
 - **脚本解释器**：`pythonPath`/`nodePath` 配置优先；`node` 未配置时回退 `process.env.DSH_NODE_EXECUTABLE`（仅当以 `node` 或 `node.exe` 结尾），否则 `node`；`python` 默认 `python`。脚本执行前先以 `--version` 探针校验解释器，失败→`SCRIPT_RUNTIME_UNAVAILABLE`（不回退 shell）。prologue 按宿主方言生成（pwsh 用 `Get-Command` + `$input | Out-String | &`，bash 用 `command -v` + `cat |`）。
 - **`term_state`**：`shell` 取 `ctx.shell.program?.dialect ?? ctx.shell.sandboxMode ?? null`；`workingDirectory.ensure` 失败写入 `notes` 而不让工具失败；`env.dsh` 优先 `shellEnv.list()`（仅插件贡献），再补 `shellEnv.collect(exec)` 中未收录的 `DSH_*` 键，`collect` 不可用时回退默认内置 6 个变量名；只输出名字。
 - **`term_run` 输出 `promoted`**：`timeout_ms` 为前景等待预算（`timeout` 被 `maxTimeoutMs` 裁剪），`duration_ms` 为实际已等待时间；`stdout` 是 `jobs.read(id)` 读到的最新增量文本；若 job 已把输出写入 spill，`spill_path` 取 `read.job.output.spillPaths[0]`。
-- **`presentationMeta`**：默认卡子的元数据按 SPEC §3.4 白名单输出（`kind`、`ok`、`exit_code`、`signal`、`timed_out`、`killed`、`duration_ms`、`shell`、`language`、`cwd`、`timeout_ms`、`stdout`/`stderr` 的 `bytes` 与 `truncated`，以及 `sandbox_denied`、`job_id`）。
+- **`presentationMeta`**：默认卡子的元数据按 SPEC §3.4 白名单输出（`kind`、`ok`、`exit_code`、`signal`、`timed_out`、`killed`、`duration_ms`、`shell`、`language`、`cwd`、`timeout_ms`、`stdout`/`stderr` 的 `bytes` 与 `truncated`，以及 `sandbox_denied`、`job_id`）；当组合声明了沙箱执行器时另加 `escalation_available: true`，供 Web 卡片在下一轮从持久化元数据判断是否显示同轮升级提示（与渲染文本的 hint 同一开关）。
+- **`sandbox_permissions` / `justification`（A9 同轮升级）**：与宿主 `dsh-tool-bash` 同规则，仅当 `shell.sandboxMode` 存在（组合声明了沙箱执行器）时 `term_run` 的参数 schema 才声明这两个字段；校验也只在此时接受它们（拒绝 `not available in this composition`）。执行前顺序：`resolveSandboxPolicy(exec)` 得到本调用常驻策略 → 参数成对校验（`validateEscalationArgs`，`runTerm` 入口兜底）→ 同模式不审批直接运行 → 非严格更宽（如从 `danger-full-access` 请求 `workspace-write`）报 `SANDBOX_ESCALATION_INVALID_ARGUMENT` → 无 `approval` 服务或无 `agent` 报 `SANDBOX_ESCALATION_UNAVAILABLE` → `approval.request({agent, toolName:'term_run', callId, reason, displayReason, signal})`；`allowed-once` 返回 `{...standingPolicy, mode: requestedMode}` 仅用于本次请求的 `sandboxPolicy`（不修改常驻策略），`rejected`/`cancelled`/`unavailable` 分别抛 `SANDBOX_ESCALATION_REJECTED`/`CANCELLED`/`UNAVAILABLE`，均不启动进程。结果渲染：`sandbox.denied === true` 且组合声明升级可用时，在 `sandbox: file access denied under <mode> mode` 之后追加与 `dsh-sandbox` 逐字一致的提示行 `[sandbox: escalation available — retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]`；未声明的组合不追加。声明升级可用时，前景/promoted/preparation-timeout 结果在没有执行器沙箱事实的情况下也会补 `sandbox: {mode, denied:false}`，保证输出对象结构与 schema 稳定相等。
+- **并发名额占满与升级的组合**：`on_timeout: "promote"` 前景因 `JOB_LIMIT_REACHED` 降级 `runPlain(on_timeout:'kill')` 时，已批准的 `sandboxPolicy` 仍随请求下发（`shell.calls[0].sandboxPolicy.mode` 为批准模式），结果保留该模式的 `sandbox` 事实并附降级 note（单测覆盖）。
+
+- **沙箱升级（A9）**：参数、审批顺序、拒绝提示与元数据见 §7「`sandbox_permissions` / `justification`（A9 同轮升级）」。审批结果仅对本次调用生效，不改会话常驻策略；不修改宿主 `approval`/`sandboxPolicy`/`shell` 服务语义。
+- **风险**：当前审批策略为 `never` 时 `approval.request` 没有真实交互通道，升级请求只会得到 `unavailable` 并以 `SANDBOX_ESCALATION_UNAVAILABLE` 失败、不启动进程；用户切换到需要审批的模式后，模型在拒绝结果里看到提示行才会发起带 `sandbox_permissions` + `justification` 的重试（是否重试由模型决定，插件不会自动重试）。升级路径只由 mock 单测覆盖（批准/拒绝/取消/不可用/非更宽/同模式/缺 justification）。
 
 ## 8. 真实宿主验证记录（Desktop 0.2.2-rc.5）
 
@@ -99,6 +104,7 @@ plugins/dsh-graceful-terminal/
   - 后台：`run_in_background:true` → 立即返回 `background job term_run-…`，0.5s 后完成事件（`completed, exit code: 0`）并输出 `background done`；`job_output` 读取到 `status: completed, exit code: 0`；`term_state` 列出 job（`term_run-10cdc1d822e94d6d [term_run] killed (timed out; timed out)`、`term_run-ade797669b73484c [term_run] completed (exit code: 0)`）。
   - `term_state`：`shell: workspace-write`、`session cwd: D:\WorkSpace\DSHWorkSpace\DSH-PluginDevelop`、`DSH_* names: DSH_HOME, DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_PROFILE, DSH_PROFILE_DIR, DSH_SESSION_ID, DSH_SHELL, DSH_WEB_URL`、`session names: DSH_SESSION_ID`，只列名字。
   - 未在本会话完成：`disableHostTools: []` 恢复 `bash` 的配置切换、真实会话中的沙箱拒绝/取消路径（已有单元测试覆盖，未在 Desktop 中实测）；HMR 卸载恢复已有单元测试（disposer 调用与注销）。`job_kill` 对 promoted job 的模型侧调用未实测：本会话工具表没有宿主 `job_kill`/`job_output`/`job_list`，之前用 `Stop-Process` 清理残留 `node.exe` 代替队列干预。
+  - 升级路径：本轮加了 `sandbox_permissions`/`justification` 参数与同轮升级提示（见 §7），但当前会话的审批策略为 `never`，没有真实审批通道，未在真实会话中完成一次用户批准/拒绝流程；审批编排由 5 个 mock 单测覆盖（批准、拒绝、取消、不可用、非更宽模式、同模式免审批、缺 justification）。重新加载插件（`remove_bundle` → `install_bundle`）后 `term_run` 冒烟 `ok/exit 0`，59 个单测与宿主 schema 校验全部通过。
 
 ## 9. 风险与待定
 

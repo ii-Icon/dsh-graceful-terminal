@@ -14,10 +14,21 @@ export function runHeadline(result) {
 }
 
 /**
+ * The same-turn escalation hint that rides a sandbox denial when the
+ * composition advertises the escalation fields (`dsh-sandbox` vocabulary).
+ * @returns {string} the hint marker line.
+ */
+export function escalationHintMarker() {
+  return '[sandbox: escalation available — retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]';
+}
+
+/**
  * @param {object} result a canonical TermRunResult.
+ * @param {{ escalationAdvertised?: boolean }} [options] composition facts that
+ *   decide whether a denial carries the same-turn escalation hint.
  * @returns {string[]} marker lines describing the outcome.
  */
-export function outcomeLines(result) {
+export function outcomeLines(result, options = {}) {
   const lines = [];
   if (result.kind === 'background') {
     lines.push(`background job ${result.job_id}: ${result.note ?? 'running'}`);
@@ -32,7 +43,10 @@ export function outcomeLines(result) {
   if (result.kind === 'promoted') {
     lines.push(`still running; moved to background job ${result.job_id}`);
   }
-  if (result.sandbox?.denied) lines.push(`sandbox: file access denied under ${result.sandbox.mode} mode`);
+  if (result.sandbox?.denied) {
+    lines.push(`sandbox: file access denied under ${result.sandbox.mode} mode`);
+    if (options.escalationAdvertised === true) lines.push(escalationHintMarker());
+  }
   return lines;
 }
 
@@ -57,10 +71,11 @@ export function streamLines(chunk, label) {
 /**
  * Render a term_run result as model-facing text.
  * @param {object} result canonical TermRunResult.
+ * @param {{ escalationAdvertised?: boolean }} [options] whether the composition advertised escalation.
  * @returns {string} the result text.
  */
-export function renderRunResult(result) {
-  const lines = [runHeadline(result), ...outcomeLines(result)];
+export function renderRunResult(result, options = {}) {
+  const lines = [runHeadline(result), ...outcomeLines(result, options)];
   if (result.note && result.kind !== 'background') lines.push(result.note);
   for (const line of streamLines(result.stdout, 'stdout')) lines.push(line);
   if (result.stderr && result.stderr.bytes > 0) lines.push('[stderr]', ...streamLines(result.stderr, 'stderr'));

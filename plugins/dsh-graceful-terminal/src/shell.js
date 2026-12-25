@@ -6,8 +6,17 @@
  * @module dsh-graceful-terminal/shell
  */
 
-import { HarnessError, ToolAbortedError } from './errors.js';
+import { HarnessError, SandboxEscalationError, ToolAbortedError } from './errors.js';
 import { byteLength } from './utf8.js';
+
+/** Every escalation target a confined composition may request (`dsh-sandbox` ESCALATION_TARGETS). */
+export const ESCALATION_TARGETS = ['workspace-write', 'danger-full-access'];
+
+/** What a call may escalate to from the mode it runs under (`dsh-sandbox` WIDER_MODES). */
+export const WIDER_MODES = {
+  'read-only': ['workspace-write', 'danger-full-access'],
+  'workspace-write': ['danger-full-access'],
+};
 
 /**
  * @typedef {object} RunRequest
@@ -31,9 +40,10 @@ import { byteLength } from './utf8.js';
  * @param {object} exec tool execution context.
  * @param {string | undefined} cwd session working directory, when the context exposes one.
  * @param {string | undefined} prologue shell prologue for script languages, built by the caller for this call's dialect and interpreter.
+ * @param {unknown} [sandboxPolicy] the call's policy (a one-shot escalated mode after approval); defaults to the standing policy.
  * @returns {Promise<object>} a `ShellExecRequest`-compatible object.
  */
-export async function buildShellRequest(ctx, request, exec, cwd, prologue) {
+export async function buildShellRequest(ctx, request, exec, cwd, prologue, sandboxPolicy = undefined) {
   const dshEnv = collectDshEnv(ctx, exec);
   const base = {
     workdir: resolveWorkdir(request.workdir, cwd),
@@ -41,8 +51,8 @@ export async function buildShellRequest(ctx, request, exec, cwd, prologue) {
     onExpiry: request.onTimeout === 'kill' ? 'kill' : 'none',
     dshEnv,
   };
-  const sandboxPolicy = resolveSandboxPolicy(ctx, exec);
-  if (sandboxPolicy !== undefined) base.sandboxPolicy = sandboxPolicy;
+  const policy = sandboxPolicy !== undefined ? sandboxPolicy : resolveSandboxPolicy(ctx, exec);
+  if (policy !== undefined) base.sandboxPolicy = policy;
   if (request.language === 'shell') {
     if (request.stdin !== undefined) base.stdin = request.stdin;
     // pwsh -Command does not exit with the last native command's status, so
@@ -119,13 +129,135 @@ export function isAbsolutePath(path) {
  * @param {object} exec tool execution context.
  * @returns {unknown} the host sandbox policy for this call, or undefined.
  */
-function resolveSandboxPolicy(ctx, exec) {
+export function resolveSandboxPolicy(ctx, exec) {
   const sandboxPolicy = ctx.get('sandboxPolicy');
   if (sandboxPolicy === undefined) return undefined;
   return sandboxPolicy.resolve({
     ...(exec.agent !== undefined ? { session: exec.agent.session } : {}),
     ...(exec.parent !== undefined ? { parent: exec.parent.token } : {}),
   });
+}
+
+/**
+ * Whether this composition confines commands and therefore advertises (and
+ * enforces) the `sandbox_permissions`/`justification` pair: the mounted
+ * executor declares a default sandbox mode. Mirrors `dsh-tool-bash`, which
+ * advertises escalation only when a confining executor is composed.
+ * @param {object} shell host ShellExecutor.
+ * @returns {boolean} true when escalation fields are available.
+ */
+export function escalationAvailable(shell) {
+  return shell?.sandboxMode !== undefined && shell.sandboxMode !== null;
+}
+
+/**
+ * Validate the escalation argument pairing a schema cannot express:
+ * `sandbox_permissions` and `justification` travel together, and the
+ * justification must be a non-empty sentence. Mirrors `dsh-sandbox`.
+ * @param {string | undefined} sandboxPermissions requested target mode.
+ * @param {string | undefined} justification the model's reason.
+ */
+export function validateEscalationArgs(sandboxPermissions, justification) {
+  if (sandboxPermissions !== undefined && justification === undefined) {
+    throw new SandboxEscalationError('invalid escalation: sandbox_permissions requires a justification', 'SANDBOX_ESCALATION_INVALID_ARGUMENT');
+  }
+  if (justification !== undefined && sandboxPermissions === undefined) {
+    throw new SandboxEscalationError('invalid escalation: justification is only valid together with sandbox_permissions', 'SANDBOX_ESCALATION_INVALID_ARGUMENT');
+  }
+  if (justification !== undefined && justification.trim().length === 0) {
+    throw new SandboxEscalationError('invalid justification: expected a non-empty sentence', 'SANDBOX_ESCALATION_INVALID_ARGUMENT');
+  }
+}
+
+/**
+ * Resolve one `sandbox_permissions` request through the host approval
+ * service BEFORE anything executes, using the same fail-closed sequence as
+ * `dsh-sandbox`'s `approveEscalation`: repeating the call's effective mode
+ * returns it without approval; a strictly wider mode requires a grant; any
+ * other outcome throws a `SandboxEscalationError` and nothing runs.
+ * @param {object} ctx plugin context.
+ * @param {object} shell host ShellExecutor (for the confining check).
+ * @param {object} exec tool execution context.
+ * @param {string | undefined} requestedMode requested target mode.
+ * @param {string | undefined} justification the model's reason.
+ * @param {unknown} standingPolicy the call's standing sandbox policy.
+ * @returns {Promise<unknown>} the policy to run this call under (standing or approved mode).
+ */
+export async function approveEscalation(ctx, shell, exec, requestedMode, justification, standingPolicy) {
+  if (requestedMode === undefined) return standingPolicy;
+  const effectiveMode = standingPolicy?.mode;
+  if (effectiveMode === undefined) {
+    throw new SandboxEscalationError(
+      'sandbox_permissions is not available in this composition (no sandboxing executor to escalate)',
+      'SANDBOX_ESCALATION_UNAVAILABLE',
+    );
+  }
+  if (!escalationAvailable(shell)) {
+    throw new SandboxEscalationError(
+      'sandbox_permissions is not available in this composition (no sandboxing executor to escalate)',
+      'SANDBOX_ESCALATION_UNAVAILABLE',
+    );
+  }
+  validateEscalationArgs(requestedMode, justification);
+  if (requestedMode === effectiveMode) return standingPolicy;
+  if (!(WIDER_MODES[effectiveMode] ?? []).includes(requestedMode)) {
+    throw new SandboxEscalationError(
+      `sandbox escalation to "${requestedMode}" is not strictly wider than this call's current "${effectiveMode}" mode`,
+      'SANDBOX_ESCALATION_INVALID_ARGUMENT',
+    );
+  }
+  const approver = ctx.get('approval');
+  if (approver === undefined || typeof approver.request !== 'function') {
+    throw new SandboxEscalationError(
+      `sandbox escalation to "${requestedMode}" requires approval, but no approval service is composed`,
+      'SANDBOX_ESCALATION_UNAVAILABLE',
+    );
+  }
+  if (exec.agent === undefined) {
+    throw new SandboxEscalationError(
+      `sandbox escalation to "${requestedMode}" requires approval, but the call has no agent to route it through`,
+      'SANDBOX_ESCALATION_UNAVAILABLE',
+    );
+  }
+  let outcome;
+  try {
+    outcome = await approver.request({
+      agent: exec.agent,
+      toolName: 'term_run',
+      callId: exec.callId,
+      reason: `escalate sandbox to ${requestedMode}: ${justification ?? ''}`,
+      displayReason: {
+        en: `Allow this command to run with ${requestedMode} sandbox access? Reason: ${justification ?? ''}`,
+        zh: `允许该命令以 ${requestedMode} 沙箱权限执行吗？原因：${justification ?? ''}`,
+      },
+      ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
+    });
+  } catch (error) {
+    if (exec.signal?.aborted) throw error;
+    throw error;
+  }
+  switch (outcome) {
+    case 'allowed-once':
+      return { ...standingPolicy, mode: requestedMode };
+    case 'rejected':
+      throw new SandboxEscalationError(
+        `the user rejected escalating this command to "${requestedMode}"; it stays denied, so stop and explain instead of working around it`,
+        'SANDBOX_ESCALATION_REJECTED',
+      );
+    case 'cancelled':
+      if (exec.signal !== undefined) {
+        if (typeof exec.signal.throwIfAborted === 'function') exec.signal.throwIfAborted();
+        else if (exec.signal.aborted) throw exec.signal.reason;
+      }
+      throw new SandboxEscalationError(`approval for escalating to "${requestedMode}" was cancelled`, 'SANDBOX_ESCALATION_CANCELLED');
+    case 'unavailable':
+      throw new SandboxEscalationError(
+        `sandbox escalation to "${requestedMode}" requires approval, but no approval channel is available`,
+        'SANDBOX_ESCALATION_UNAVAILABLE',
+      );
+    default:
+      throw new SandboxEscalationError(`approval returned an unexpected outcome: ${String(outcome)}`, 'SANDBOX_ESCALATION_UNAVAILABLE');
+  }
 }
 
 /**
@@ -176,6 +308,15 @@ export function summarizeResult(result) {
   };
 }
 
+/**
+ * Read the effective sandbox mode present on a settled result, or the call's
+ * requested policy when the executor reported no sandbox facts.
+ * @param {object} result host result.
+ * @returns {string | undefined} the mode.
+ */
+export function sandboxModeOf(result) {
+  return result?.sandbox?.mode;
+}
 /**
  * Convert an abort into the tool abort error the host recognizes.
  * @param {AbortSignal | undefined} signal the call signal.

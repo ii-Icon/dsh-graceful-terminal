@@ -59,6 +59,15 @@ test('renderRunResult reports truncation with spill path and cursor', () => {
   assert.match(text, /^\[stdout truncated: 7 bytes shown so far; full output: C:\\spill\\out\.log; call term_output with cursor "c1-abc" for more\]$/m);
 });
 
+test('renderRunResult carries the escalation hint on a denial only when escalation is advertised', () => {
+  const denied = foreground({ ok: false, exit_code: 1, sandbox: { mode: 'read-only', denied: true } });
+  const hinted = renderRunResult(denied, { escalationAdvertised: true });
+  assert.match(hinted, /^sandbox: file access denied under read-only mode$/m);
+  assert.match(hinted, /^\[sandbox: escalation available — retry this exact command once with sandbox_permissions \(the narrowest wider mode that suffices\) \+ justification; the approval prompt asks the user\]$/m);
+  const plain = renderRunResult(denied);
+  assert.doesNotMatch(plain, /escalation available/);
+});
+
 test('renderRunResult reports the background and promoted kinds', () => {
   const bg = renderRunResult({ kind: 'background', ok: false, exit_code: null, signal: null, timed_out: false, killed: false, duration_ms: 0, shell: 'pwsh', language: 'shell', cwd: 'C:\\w', timeout_ms: 1000, job_id: 'term_run-abc', note: 'use job_output with job_id "term_run-abc" to read output and job_kill to stop it' });
   assert.match(bg, /^background job term_run-abc: use job_output/m);
@@ -141,6 +150,9 @@ test('presentMeta exports only stable whitelisted fields', () => {
   assert.equal('cursor' in meta, false);
   assert.equal('spill_path' in meta, false);
   assert.equal('text' in meta, false);
+  const advertised = presentMeta(full, true);
+  assert.equal(advertised.escalation_available, true);
+  assert.equal('escalation_available' in meta, false);
 });
 
 test('every shipped JS module is ESM and imports no host package at runtime', () => {

@@ -73,3 +73,14 @@ export class ScriptRuntimeUnavailableError extends HarnessError {
     super(message, 'SCRIPT_RUNTIME_UNAVAILABLE', options);
   }
 }
+
+/** A `sandbox_permissions` escalation request that did not produce a grant; nothing ran. */
+export class SandboxEscalationError extends HarnessError {
+  /**
+   * @param {string} message model-facing explanation and safe next step.
+   * @param {'SANDBOX_ESCALATION_INVALID_ARGUMENT' | 'SANDBOX_ESCALATION_UNAVAILABLE' | 'SANDBOX_ESCALATION_REJECTED' | 'SANDBOX_ESCALATION_CANCELLED'} code failure class.
+   */
+  constructor(message, code) {
+    super(message, code);
+  }
+}
