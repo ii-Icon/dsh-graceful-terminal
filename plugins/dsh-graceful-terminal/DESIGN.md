@@ -135,6 +135,33 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 | C1 配置分散 | 插件 `Config` 统一"终端偏好"：默认超时、输出上限与分页大小、后台策略偏好、指引区开关；执行器本身的 `Config` 仍以宿主为准 | 插件不覆写执行器的 `maxTimeoutMs` 等强约束，只在其允许范围内表达偏好 |
 | C2 工具名冲突 | V1 使用 `term_*` 新工具名，并且**默认隐藏**宿主的一次性 `bash`/`pwsh`（`disableHostTools` 默认 `["bash","pwsh"]`，通过 `ctx.tools.restrict()` 隐藏），让模型只看到 `term_*` 一套入口；持久工具、`job_*`、`terminal_*` 不受影响 | 不修改宿主源码；用户可把 `disableHostTools` 设成 `[]` 恢复共存 |
 
+### 3.3.1 V1 实际落地后的痛点解决效果
+
+> 以下为 V1（`dsh-graceful-terminal` 0.1.0，Desktop 0.2.2-rc.5 实测）的事实记录，依据见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8。
+> 状态：**已解决** = 真实会话验证闭合；**部分解决** = 机制已实现但有明确边界；**未动** = V1 不做（见 §2.3 或后续里程碑）。
+
+| 痛点 | 状态 | V1 实际做了什么 | 验证依据 / 边界 |
+|---|---|---|---|
+| A1 每次调用全新 shell | 未动（V2 及以后） | 仍走宿主一次性执行器，行为不变；`term_run` 不保留 `cd`/变量/函数 | 持久 shell 属 L2（`enablePersistent` 默认关闭，V1 未实现），见 §3.11 已决问题 6 |
+| A2 输出靠猜 | 已解决 | `term_run` 返回结构化字段（`exit_code`/`signal`/`timed_out`/`killed`/`duration_ms`/`shell`/`language`/`cwd`/`timeout_ms`/`stdout`/`stderr`/`sandbox`），并渲染为紧凑首行 | `node -e "process.exit(3)"` → `failed exit code 3`；`python sys.exit(7)` → `exit code 7` 且 stdout/stderr 分块 |
+| A3 状态靠记 | 部分解决 | `term_state` 给出 `shell`、`session_cwd`、`jobs[...]`、`terminals[...]`、`env.dsh`（变量名，只列名不列值）与 `notes` | 实测输出 `shell: workspace-write`、`session cwd: …`、`DSH_* names: DSH_HOME … DSH_WEB_URL`、`session names: DSH_SESSION_ID`；`env.dsh` 依赖宿主 `shellEnv.list()`，缺失时回退内置 6 个名字并在 `notes` 说明 |
+| A4 持久工具全有或全无 | 未动（V2 及以后） | V1 不提供持久 shell 与 reset 语义 | 持久工具行为保持宿主原样 |
+| A5 长输出与截断不友好 | 已解决 | 截断结果附 `truncated`、`cursor`、`spill_path`；`term_output(cursor, max_bytes)` 续读，按 UTF-8 字节边界分页，游标用完返回 `CURSOR_UNKNOWN` | `max_bytes:16` 输出 50 字节 → 三页 16/16/18 字节，末页 `[end of output; …]`；未知游标 `cursor is no longer available: nonexistent-cursor` |
+| A6 交互和 TTY 门槛高 | 未动（V2） | V1 不封装 `terminal_*`，`term_state` 只做只读摘要 | `term_session` 属 V2；当前 `terminals: (none)` |
+| A7 后台 job 与终端两套心智 | 部分解决 | `term_run(run_in_background:true)` 返回 `job_id` 与 `note` 指引 `job_output`/`job_kill`，读取仍走宿主 job 工具，不另造体系 | 实测立即返回 `background job term_run-…`，0.5s 后完成事件、`job_output` 读到 `status: completed, exit code: 0`；**promote 降级**：0.2.2 `JobRegistry` 无 `detach()`，超时后改为 `jobs.kill`，返回 `killed` + `timed_out` + `note: "timed out"`，不会转成后台 job |
+| A8 平台方言 | 部分解决 | 方言取自宿主执行器 `shell.program?.dialect`，并在结果中返回 `shell`；pwsh 修正退出码传播（`; exit $LASTEXITCODE`）与 `pwsh -Command` 不转发 stdin 的差异 | 实测 pwsh 7.7：`node -e "process.exit(3)"` 退出码 3；`shell` 命令进入结果 `shell: pwsh`；不翻译命令文本（仍由模型按方言书写） |
+| A9 沙箱升级要先撞墙 | 未动 | 沿用宿主 `sandboxPolicy` 与审批，不自动提权；结果带 `sandbox: { mode, denied }` 事实 | 沙箱拒绝/升级路径仅单元测试覆盖，未在真实 Desktop 会话实测 |
+| A10 提示词臃肿 | 部分解决 | 新增一段精简指引 section（`graceful-terminal.guide`，固定 order 1050，静态文本，KV 缓存友好）；宿主 `bash`/`pwsh` 默认隐藏后其长描述不再进入模型工具表 | 指引文本包含 5 条规则（`term_run` 优先、脚本免落盘、`term_output`、`term_state`、后台 `job_output`/`job_kill`）；schema description 仍需精简 |
+| A11 脚本文件爆炸 | 已解决 | `term_run(language:"python" \| "node", script)` 直接执行多行脚本：bash 方言把正文经 stdin 交给 `<prog> -`，pwsh 方言把正文嵌入单引号 here-string（`@'…'@`）后管道给解释器；不创建脚本文件；指引明确要求不要写一次性 `.py` | 实测 `python` 脚本（print 两行 + `sys.exit(0)`）输出 `python 3 8`/`standard input script works`、`exit code 0`；`node` 脚本输出 `node v24.14.0`；运行不新增 `.py` 文件；解释器缺失/探针失败返回 `SCRIPT_RUNTIME_UNAVAILABLE` 并提示 `pythonPath`/`nodePath` |
+| B1 界面文本墙 | 部分解决 | `presentationMeta` 输出白名单字段（`kind`/`ok`/`exit_code`/`signal`/`timed_out`/`killed`/`duration_ms`/`shell`/`language`/`cwd`/`timeout_ms`/`stdout`/`stderr` 的 `bytes` 与 `truncated`/`sandbox_denied`/`job_id`）；`presentCall`/`presentResult` 选择 terminal/generic 卡片 | 卡片元数据已有单元测试；Web 端展示效果未在真实会话目视验证 |
+| B2 两套终端 | 未动 | V1 不新增可视面板，不改 `terminal-panel` | 属 V2 评估项 |
+| B3 后台 job 列表噪音 | 未动 | 沿用宿主 `job_list` 行为 | 非 V1 范围 |
+| B4 重放标记误解析 | 部分解决 | `term_run` 的结果文本不含 `[exit code: N]` 标记，退出状态只在结构化字段与 `presentationMeta` 中传递（首行 `exit 0 · bash · …` 仍含文本表示） | 单元测试覆盖 `presentMeta` 白名单；重放卡片展示未在真实会话目视验证 |
+| C1 配置分散 | 部分解决 | 插件 `Config` 统一：`defaultTimeoutMs`、`maxTimeoutMs`、`pageSizeBytes`、`guide`、`disableHostTools`、`pythonPath`、`nodePath`、`pumpIntervalMs`；非法配置加载时失败（Standard Schema v1 校验） | 单元测试覆盖合法/非法与未知字段；执行器自身参数仍以宿主配置为准，插件不覆写 |
+| C2 工具名冲突 | 已解决 | `term_run`/`term_output`/`term_state` 与宿主 `bash`/`pwsh` 不重名；默认通过 `agent.ctx.tools.restrict({ deny: [name] })` 逐名隐藏宿主 `bash`/`pwsh`（0.2.2 restrict 只作用于 scoped ctx），随 `tools/change` 重试，卸载时 disposer 恢复；`disableHostTools: []` 可恢复共存 | 实测当前会话工具表出现 `term_run`/`term_output`/`term_state`、无 `bash`/`pwsh`；`disableHostTools: []` 的切换与 HMR 卸载恢复仅有单元测试，未在真实会话实测 |
+
+> 汇总（V1 实测，Desktop 0.2.2-rc.5）：**已解决 4 项**——A2（输出结构化）、A5（分页续读）、A11（脚本免落盘）、C2（工具名与默认隐藏）；**部分解决 6 项**——A3（状态可查，`env.dsh` 依赖宿主 list 且有回退）、A7（后台读取统一，但 0.2.2 上 promote 降级为 kill）、A8（方言取宿主动态值、pwsh 退出码已修，但不翻译命令文本）、A10（新增精简指引，schema 描述未精简）、B1/B4（卡片元数据已有，Web 展示未目视验证）、C1（配置集中，不覆盖执行器配置）；**未动 5 项**——A1、A4、A6（属 L2/V2），A9（仅有结构化 `sandbox` 事实，拒绝/升级路径未在真实会话验证），B2/B3（属 V2 或沿用宿主行为）。核心收益集中在「一次调用看懂结果」「长输出续读」「脚本免落盘」「单一入口」；持久/交互/可视化留在 V2。
+
 ### 3.4 与现有工具共存的策略
 
 - **默认隐藏宿主一次性工具**：`Config.disableHostTools` 默认 `["bash", "pwsh"]`。插件在 `apply` 内对已挂载执行器对应的方言名调用 `ctx.tools.restrict()`，使模型只看到 `term_run`；卸载时 `ctx.tools.restrict()` 随 effect 失效，宿主工具自动恢复。持久工具（`tool-bash-persistent` 等若挂载）、`job_*`、`terminal_*` 不受影响。

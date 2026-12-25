@@ -12,7 +12,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 
 | 文件 | 内容 |
 |---|---|
-| [DESIGN.md](DESIGN.md) | 背景、DSH 终端现状与痛点分析、解决方案、能力分层、数据流、痛点映射、配置、风险、里程碑与已决问题 |
+| [DESIGN.md](DESIGN.md) | 背景、DSH 终端现状与痛点分析、解决方案、能力分层、数据流、痛点解决效果对比表、配置、风险、里程碑与已决问题 |
 | [V1-SPEC.md](V1-SPEC.md) | V1 工具规格：`term_run`、`term_output`、`term_state`、指引 section、Config、测试清单、实现前待核对项 |
 | [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) | 当前状态、目录约定、构建方式、安装约束、与规格的差异、真实宿主验证记录、风险 |
 
@@ -37,13 +37,31 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - 指引 section：告诉模型何时用 `term_run`/`term_output`/`term_state`，如何解读非零退出与沙箱拒绝，并明确"数据处理/解析/计算用 `term_run(language: "python", script)`，不要写一次性 `.py` 文件"。
 - V2 计划：`term_session` 统一封装 `terminal_*`（与宿主 `terminal_*` 默认共存，指引优先推荐 `term_session`），可选持久 shell 封装（`enablePersistent` 默认关闭）。
 
-## V1 暂定工具一览
+## V1 工具一览（已实现）
 
 | 工具 | 说明 |
 |---|---|
 | `term_run` | 执行一条命令或一段脚本，返回结构化结果；支持 `language`（`shell`/`python`/`node`）、`command`/`script`、`workdir`、`timeout`、`on_timeout`（`promote`/`kill`）、`max_bytes`、`stdin`（仅 shell） |
 | `term_output` | 用 `cursor` 续读截断输出的一页 |
 | `term_state` | 返回当前 Agent 的 shell 方言、session cwd、后台 job、终端会话摘要，以及环境变量名清单（`env.dsh`/`env.session`） |
+
+## 痛点的解决效果（V1 当前实现）
+
+逐条的当前实现行为、验证依据与剩余边界见 [DESIGN.md](DESIGN.md) §3.3 的「痛点解决效果」表；真实会话实测输出见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8。按 Desktop 0.2.2-rc.5 实测汇总：
+
+| 痛点 | 状态 | 说明 |
+|---|---|---|
+| A2 输出靠猜 | 已解决 | `term_run` 返回结构化字段并渲染紧凑首行；`node -e "process.exit(3)"` 显示 `failed exit code 3` |
+| A5 长输出不友好 | 已解决 | 截断结果带 `cursor`/`spill_path`，`term_output` 按游标续读（实测 16/16/18 字节三页），未知游标 `CURSOR_UNKNOWN` |
+| A11 脚本文件爆炸 | 已解决 | `term_run(language: "python" \| "node", script)` 免落盘执行（bash 经 stdin，pwsh 用 here-string），运行不新增 `.py` 文件；指引禁止写一次性 `.py` |
+| C2 工具名冲突 | 已解决 | 默认逐名隐藏宿主 `bash`/`pwsh`，工具表只出现 `term_*`；`disableHostTools: []` 恢复共存（该切换仅单测） |
+| A3 状态靠记 | 部分解决 | `term_state` 提供方言、session cwd、jobs、terminals 与 `DSH_*` 变量名（只列名）；`env.dsh` 依赖宿主 `shellEnv.list()`，缺失时回退内置 6 个名字 |
+| A7 两套心智模型 | 部分解决 | `run_in_background` 返回 `job_id`、读取走宿主 `job_output`；但 0.2.2 无 `detach()`，超时 `promote` 降级为 `killed` + `timed_out` |
+| A8 平台方言 | 部分解决 | 方言取宿主执行器并回显，pwsh 退出码与 stdin 差异已修正；不翻译命令文本 |
+| A10 提示词臃肿 | 部分解决 | 新增精简指引 section（order 1050，静态文本）；schema 描述未精简 |
+| B1/B4 界面与重放 | 部分解决 | `presentationMeta` 白名单跟随结构化字段；Web 卡片展示未目视验证 |
+| C1 配置分散 | 部分解决 | 插件 `Config` 集中超时/分页/指引/隐藏工具/解释器路径等偏好；不覆写执行器配置 |
+| A1/A4/A6/A9、B2/B3 | 未动 | A1/A4/A6 属 V2（持久 shell、`term_session`）；A9 仅带 `sandbox` 事实，未实测拒绝/升级；B2/B3 沿用宿主 |
 
 ## 已知限制
 
