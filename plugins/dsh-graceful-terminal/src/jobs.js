@@ -115,6 +115,12 @@ export function startAttachedJob(ctx, { jobs, kind, spec, exec, label, pumpInter
         this.stop('timed out during preparation');
         return { kind: 'preparation-timeout' };
       }
+      // 0.2.2 JobRegistry has no detach(); a job left attached here would lose to its
+      // own timeout, so promotion without detach degrades to cancelling the job.
+      if (typeof jobs.detach !== 'function') {
+        await this.stop('timed out');
+        return { kind: 'preparation-timeout' };
+      }
       return { kind: 'promoted' };
     },
     /**

@@ -8,6 +8,7 @@ import { executableFor, probeCommand } from '../src/runtime.js';
 import { quoteProgram, scriptPrologue } from '../src/scripts.js';
 import { resolveWorkdir } from '../src/shell.js';
 import { createOutputTool, createRunTool, createStateTool, validateRunArgs } from '../src/tools.js';
+import { jobDeltaText } from '../src/jobs.js';
 import { DEFAULT_CONFIG, resolveConfig } from '../src/config.js';
 
 const description = 'Run a greeting command for sanity';
@@ -128,6 +129,9 @@ function makeJobs(options = {}) {
         return new Promise((_resolve, reject) => {
           signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
         });
+      }
+      if (options.delayWaitMs !== undefined) {
+        return new Promise((resolve) => setTimeout(() => resolve(record.view), options.delayWaitMs));
       }
       return Promise.resolve(record.view);
     },
@@ -411,29 +415,46 @@ test('term_run run_in_background without a job registry is a TOOL_CONTEXT_UNAVAI
 
 test('term_run promotes a timed-out attached job and pages its delta', async () => {
   const shell = makeShell(() => hostResult());
-  const jobs = makeJobs({ waitSettles: false });
+  const jobs = makeJobs({ waitSettles: false, delayWaitMs: 20 });
+  jobs.detach = undefined;
   const ctx = makeCtx({ shell, jobs });
   const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
   const exec = makeExec({ id: 'session-1' });
-  // Jobs that keep running until explicitly cancelled: wait returns the running view.
-  const keep = jobs.start;
-  jobs.start = (spec) => {
-    const id = keep(spec);
-    const record = jobs.jobs.get(id);
-    record.hooks.done = new Promise(() => {});
-    return id;
-  };
-  jobs.jobs.clear();
   const starting = tool.execute({ description, command: 'sleep 60', timeout: 10 }, exec);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 10));
   const record = jobs.jobs.get('term_run-1');
   record.chunks.push({ at: 0, channel: 'stdout', text: 'tick\n' });
   record.chunks.push({ at: 1, channel: 'stderr', text: 'warn\n' });
-  // The job streams through the registry; read() serves the delta.
+  const result = await starting;
+  assert.equal(result.kind, 'foreground');
+  assert.equal(result.timed_out, true);
+  assert.equal(result.killed, true);
+  assert.equal(result.ok, false);
+  assert.equal(result.signal, 'SIGKILL');
+  assert.equal(result.stdout.bytes, 0);
+  assert.deepEqual(jobs.calls.wait.map((c) => c.timeoutMs), [10, 1000]);
+  assert.deepEqual(jobs.calls.kill, ['term_run-1']);
+  const read = jobs.read('term_run-1');
+  assert.equal(jobDeltaText(read).text, 'tick\n[stderr]\nwarn\n');
+});
+
+test('term_run promotes when the registry can detach an attached job', async () => {
+  const shell = makeShell(() => hostResult());
+  const jobs = makeJobs({ waitSettles: false, delayWaitMs: 20 });
+  jobs.detach = (id) => jobs.calls.detach.push(id);
+  const ctx = makeCtx({ shell, jobs });
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  const exec = makeExec();
+  const starting = tool.execute({ description, command: 'sleep 60', timeout: 10 }, exec);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const record = jobs.jobs.get('term_run-1');
+  record.chunks.push({ at: 0, channel: 'stdout', text: 'tick\n' });
+  record.chunks.push({ at: 1, channel: 'stderr', text: 'warn\n' });
+  const originalRead = record;
+  const currentRead = jobs.read;
   jobs.read = (id) => {
     jobs.calls.read.push(id);
-    const target = jobs.jobs.get(id);
-    return { chunks: [...target.chunks], lossy: false, job: { ...target.view, output: { total: 10, earliest: 0, spillPaths: ['C:\\spill\\job.log'] } } };
+    return { ...currentRead.call(jobs, id), chunks: [...originalRead.chunks], lossy: false, job: { ...originalRead.view, output: { total: 10, earliest: 0, spillPaths: ['C:\\spill\\job.log'] } } };
   };
   const result = await starting;
   assert.equal(result.kind, 'promoted');
@@ -441,9 +462,8 @@ test('term_run promotes a timed-out attached job and pages its delta', async () 
   assert.equal(result.killed, false);
   assert.equal(result.ok, false);
   assert.equal(result.job_id, 'term_run-1');
-  assert.equal(result.stdout.bytes, 0);
-  assert.deepEqual(jobs.calls.wait.map((c) => c.timeoutMs), [10]);
-  assert.equal(jobs.calls.detach[0], 'term_run-1');
+  assert.equal(result.stdout.text, 'tick\n[stderr]\nwarn\n');
+  assert.deepEqual(jobs.calls.detach, ['term_run-1']);
 });
 
 test('term_run aborted while waiting on the job throws ABORTED and stops the job', async () => {

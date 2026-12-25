@@ -425,6 +425,9 @@ async function runTerm(ctx, config, pages, args, exec) {
       if (waited.kind === 'aborted') throw new ToolAbortedError(exec.signal.reason);
       if (waited.kind === 'promoted') {
         handle.detach();
+        // The promotion delta is read only after the job is detached so the
+        // registry stops treating this consumer as attached; in 0.2.2
+        // `detach` does not exist, so the branch is unreachable there.
         const read = jobs.read(handle.id, exec.agent?.id);
         const delta = jobDeltaText(read);
         const duration = Date.now() - started;
@@ -449,7 +452,12 @@ async function runTerm(ctx, config, pages, args, exec) {
             : {}),
         };
       }
+      const hooks = handle.hooks();
+      const outcome = await hooks?.done;
+      const failure = handle.failure();
+      handle.remove();
       if (waited.kind === 'preparation-timeout') {
+        if (failure !== undefined) throw failure;
         return {
           kind: 'foreground',
           ok: false,
@@ -467,10 +475,6 @@ async function runTerm(ctx, config, pages, args, exec) {
           note: 'timed out before the process started',
         };
       }
-      const hooks = handle.hooks();
-      const outcome = await hooks?.done;
-      const failure = handle.failure();
-      handle.remove();
       if (failure !== undefined) throw failure;
       const result = handle.process()?.result ? await handle.process().result() : undefined;
       if (result === undefined) throw new HarnessError('the run settled without a result', 'TOOL_CONTEXT_UNAVAILABLE');
