@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Graceful terminal",
-    "description": "Let agents use the terminal with fewer, more accurate calls: structured exit codes, working directory, paginated output, and sandbox facts.",
+    "description": "Let agents use the terminal with fewer, more accurate calls: structured exit codes, working directory, paginated output, sandbox facts, and in-call scripts without one-off script files.",
     "detail": "docs/DETAIL.md"
   }
 }

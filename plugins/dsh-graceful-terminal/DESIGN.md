@@ -23,14 +23,15 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 
 1. **每次调用都是全新 shell，状态不保留。** `bash`/`pwsh` 每次 `bash -c` 新进程，`cd`、环境变量、venv 激活、函数都不保留；Agent 要么每条命令重复 `cd ... && ...` 和 `export ...`，要么改用持久工具；而持久工具不支持交互输入，且一旦出错会重置整个 shell。
 2. **输出是原始文本，模型要自己"看"终端。** 没有统一的结构化结果：stdout/stderr/exit code/超时/截断/溢出文件/沙箱拒绝各以文本或约定标记混在一起。失败时模型常要再跑 `echo $?`、再读一遍输出，反复猜测。
-3. **会话状态只能靠模型自己记。** 当前工作目录、已激活的环境、正在运行的 job、有没有未关闭的终端会话，模型要在上下文里维护这些信息；一旦压缩或上下文丢失，就容易发出上下文错误的命令。
+3. **会话状态只能靠模型自己记。** 当前工作目录、已激活的环境、正在运行的 job、有没有未关闭的终端会话、环境变量有哪些，模型要在上下文里维护这些信息；一旦压缩或上下文丢失，就容易发出上下文错误的命令。虽然宿主通过 `ctx.shellEnv` 为每次命令注入可枚举的 `DSH_*` 变量，但模型看不到这些变量的清单，也不知道有哪些插件贡献了环境变量。
 4. **持久工具是"全有或全无"。** `tool-bash-persistent` 超时、取消、`exit` 都会关闭 shell 并丢弃状态；交互式命令会一直跑到超时。对大多数任务来说，要么承受一次性 shell 的重复成本，要么承受持久 shell 的脆弱性。
 5. **长输出与截断不友好。** 一次性 `bash` 的默认输出上限是 64,000 字节（`bash-local` 的 `maxOutputBytes`），超出截尾并报告 spill 文件；持久工具保前缀，并可能显式告知"前缀已被终端丢弃"。模型需要自己决定是否分页、读取 spill、改跑更窄的命令，缺少内建的"下一段"能力。
-6. **交互和 TTY 场景门槛高。** `terminal_*` 有 6 个工具、带会话 id、控制权（用户接管后 Agent 只能读）、信号、分页与多种等待原因（`stdin_read`/`inferred_idle`/`timeout`/`session_exit`），对 REPL、调试器、需要密码/确认的程序来说确有必要，但对"跑一条命令看看输出"太重；同时它还是实验性 opt-in，默认组合里没有。
-7. **后台任务与终端会话是两套心智模型。** `run_in_background` 与 `job_output`/`job_kill`/`job_list`；`terminal_*` 又有自己的 `terminal_send(run_in_background)`；`job_output` 的 `wait` 与 `terminal_send` 的等待原因语义不同，模型容易选错。
-8. **平台差异导致命令方言选择。** Windows 上是 `pwsh`、POSIX 上是 `bash`，没有翻译；模型经常写错方言或路径分隔符，然后靠失败重试修正。
-9. **沙箱升级要先撞墙。** 被拒绝后要用 `sandbox_permissions` + `justification` 重试同一条命令并触发用户审批；"先试再问"的次数多，用户等待也多。
-10. **工具描述本身很长且固定。** `bash` 的 schema description 固化了一大段删除/移动路径安全提示与沙箱说明，占用每个请求的 token；而实际安全提示只在少数调用里相关。
+6. **脚本文件爆炸，一条命令一个一次性 Python 文件。** DSH 的模型工具里没有"直接跑一段脚本"的入口：`bash`/`pwsh` 只能传一条 `command` 字符串，`run_code`（PTC）只执行 TypeScript 且依赖 `ctx.ptcRuntime` 与专用注册表。于是模型在执行数据清洗、文本处理、解析、批处理、计算等任务时，习惯先把一小段 Python 写成文件（`write` 一个 `.py`），再 `bash "python script.py"` 运行，命令一多，工作区里就堆满一次性的 `script_1.py`、`tmp_parse.py` 等脚本文件：占用目录、污染 git 状态、拖慢文件搜索，还要额外写删除命令清理；每条命令多一次 `write` + 一次 `bash` 的往返，工具调用数和 token 数都翻倍，极大降低任务效率。宿主自带的 `load_workspace_dependencies` 只告诉模型随包 Python 的绝对路径，并不提供免文件的执行方式。
+7. **交互和 TTY 场景门槛高。** `terminal_*` 有 6 个工具、带会话 id、控制权（用户接管后 Agent 只能读）、信号、分页与多种等待原因（`stdin_read`/`inferred_idle`/`timeout`/`session_exit`），对 REPL、调试器、需要密码/确认的程序来说确有必要，但对"跑一条命令看看输出"太重；同时它还是实验性 opt-in，默认组合里没有。
+8. **后台任务与终端会话是两套心智模型。** `run_in_background` 与 `job_output`/`job_kill`/`job_list`；`terminal_*` 又有自己的 `terminal_send(run_in_background)`；`job_output` 的 `wait` 与 `terminal_send` 的等待原因语义不同，模型容易选错。
+9. **平台差异导致命令方言选择。** Windows 上是 `pwsh`、POSIX 上是 `bash`，没有翻译；模型经常写错方言或路径分隔符，然后靠失败重试修正。
+10. **沙箱升级要先撞墙。** 被拒绝后要用 `sandbox_permissions` + `justification` 重试同一条命令并触发用户审批；"先试再问"的次数多，用户等待也多。
+11. **工具描述本身很长且固定。** `bash` 的 schema description 固化了一大段删除/移动路径安全提示与沙箱说明，占用每个请求的 token；而实际安全提示只在少数调用里相关。
 
 #### B. 用户体验侧（Web GUI）
 
@@ -51,7 +52,7 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 
 ### 2.1 一句话目标
 
-**让 Agent 用更少、更准的调用完成终端任务；结果一次看懂；状态显式可查；可选交互能力统一入口。**
+**让 Agent 用更少、更准的调用完成终端任务；结果一次看懂；状态显式可查；脚本不必落成一次性文件；可选交互能力统一入口。**
 
 ### 2.2 成功标准（可验证）
 
@@ -64,6 +65,7 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 | G5 | 统一入口覆盖三类需求 | 一次性 / 持久 / 交互三类需求在模型侧有清晰的工具边界与选择指引 |
 | G6 | 用户侧可见 | Web 端提供与 Agent 终端状态对应的视图（或与现有终端面板协作），不制造第二套不可见状态 |
 | G7 | HMR 安全 | 卸载后工具、事件、定时器、服务全部释放；重新加载可再次注册 |
+| G8 | 脚本免落盘 | 模型能用一次 `term_run` 直接执行多行脚本（`language: "python"` 等），不必先 `write` 一个 `.py` 再运行；脚本经 stdin 或临时文件执行，任务结束后不留下一次性脚本 |
 
 ### 2.3 非目标
 
@@ -71,7 +73,8 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 - 不接管用户手动的右侧栏终端，不改变 `terminal-controller` 的控制权模型。
 - 不做跨 Agent 状态共享。
 - 不做命令方言翻译（`bash`↔`pwsh`）。
-- 不绕过沙箱与审批；不引入第二套进程执行器。
+- 不绕过沙箱与审批；不引入第二套进程执行器；不引入 Python 运行时依赖（Python 本身由用户环境或宿主随包 Python 提供）。
+- 不自动删除工作区里已有的脚本文件；只保证本插件产生的脚本不留盘。
 
 ---
 
@@ -83,21 +86,22 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 
 1. **Executor 适配**：通过 `ctx.shell`（`resolve(request)` + `execute(spec)`）执行一次性和后台命令，复用宿主已挂载的 `bash-sandbox`/`pwsh-sandbox` 执行器与 `ctx.shellEnv` 的 `DSH_*` 环境；通过 `ctx.terminals`（若已挂载）驱动持久/交互终端；通过 `ctx.jobs` 统一后台 job。
 2. **结果结构化**：所有终端工具返回统一的结构化结果（规范 JSON 值），并通过 `output.render` 渲染成紧凑文本；同时用 `output.presentationMeta` 提供可重放的卡片元数据（web 端可展示退出码、耗时、截断、游标），满足"宿主 presenter 纯函数"要求。
-3. **状态模型**：在插件内维护一个按 Agent（`exec.agent`）隔离的终端状态视图（只存派生事实，不复制 session log 内容）：最近一次命令的 cwd/方言、长期 shell 状态（如启用了持久后端）、未关闭的终端会话与 job 的句柄清单。会话事件只作为重建来源，遵循 DSH "session log 唯一真相"和 `ctx.sessionProjections` 优先的原则。
-4. **模型指引**：用 `ctx.systemPrompt.section()` 注册一段"终端工具选择指引"（一次性 / 持久 / 交互 / 后台），替代在每条命令的描述里重复安全条款；安全条款仍保留在工具 schema 的必要处，但更短。
+3. **脚本免落盘**：`term_run` 支持 `language` 参数：缺省 `"shell"` 时按当前方言执行 `command`；`"python"`/`"node"` 时把 `script` 文本经 stdin 直接交给该解释器执行，工作区不生成一次性脚本文件。
+4. **状态模型**：在插件内维护一个按 Agent（`exec.agent`）隔离的终端状态视图（只存派生事实，不复制 session log 内容）：最近一次命令的 cwd/方言、长期 shell 状态（如启用了持久后端）、未关闭的终端会话与 job 的句柄清单。会话事件只作为重建来源，遵循 DSH "session log 唯一真相"和 `ctx.sessionProjections` 优先的原则。
+5. **模型指引**：用 `ctx.systemPrompt.section()` 注册一段"终端工具选择指引"（一次性 / 脚本 / 持久 / 交互 / 后台），替代在每条命令的描述里重复安全条款；安全条款仍保留在工具 schema 的必要处，但更短。
 
 ### 3.2 能力设计（三个层次）
 
 #### L1 结构化执行工具（默认，替代裸 `bash` 的日常用法）
 
-新增/调整一组模型侧工具（具体名称待与现有工具名共存，见 §3.4）：
+新增/调整一组模型侧工具（工具名统一 `term_*`，见 §3.4）：
 
 - `term_run`（一次性，等价于当前 `bash`/`pwsh` 但结构化）：
-  - 参数：`command`、`description`（5–10 词，active voice）、可选 `workdir`、可选 `timeout`、可选 `on_timeout: "promote" | "kill"`（默认 promote 到后台 job）、可选 `max_bytes`/`max_lines`、可选 `stdin`（小文本，避免 heredoc 样板）。
-  - 结果字段：`ok`、`exit_code`、`signal`、`timed_out`、`duration_ms`、`shell`（bash/pwsh）、`cwd`（解析后的绝对路径）、`stdout`/`stderr`（或合并流，带 `truncated: { reason, original_bytes, spill_path?, next_cursor? }`）、`sandbox: { mode, denied }`、`job_id?`。
+  - 参数：`description`（5–10 词，active voice）、`command`（`language` 缺省或为 `"shell"` 时必选；当前方言下的命令）、`language`（可选：`"shell"`（默认）| `"python"` | `"node"`）、`script`（`language` 非 `"shell"` 时必选：多行脚本正文）、可选 `workdir`、可选 `timeout`、可选 `on_timeout: "promote" | "kill"`（默认 promote 到后台 job）、可选 `max_bytes`/`max_lines`、可选 `stdin`（仅 `language: "shell"` 时可用，小文本，避免 heredoc 样板）。
+  - 结果字段：`ok`、`exit_code`、`signal`、`timed_out`、`duration_ms`、`shell`（bash/pwsh）、`language`（shell/python/node）、`cwd`（解析后的绝对路径）、`stdout`/`stderr`（或合并流，带 `truncated: { reason, original_bytes, spill_path?, next_cursor? }`）、`sandbox: { mode, denied }`、`job_id?`。
   - 方言由组合决定：挂载哪个执行器就暴露哪个方言（`bash` 或 `pwsh`），工具描述相应变化；不再要求模型自己猜。
 - `term_output`：读取某次被截断结果的下一段（按游标分页），不需要模型去读 spill 文件路径。
-- `term_state`：返回当前 Agent 的终端状态摘要：方言、session cwd、最近命令状态、活跃后台 job 与终端会话（ids、状态、cwd、前台进程）。只读。
+- `term_state`：返回当前 Agent 的终端状态摘要：方言、session cwd、最近命令状态、活跃后台 job 与终端会话（ids、状态、cwd、前台进程）、已注入的 `DSH_*` 变量名清单；若启用了持久 shell，还包含其已声明的变量名（只列名，不列值）。只读。
 
 #### L2 持久与交互层（可选，按需打开）
 
@@ -116,7 +120,7 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 |---|---|---|
 | A1 每次新 shell | L2 持久 shell + `term_run(persist: true)`；一次性默认保持干净 | 模型可以按需选择，无需理解两种工具的完整差异；`term_state` 显示当前模式 |
 | A2 输出靠猜 | L1 结构化结果字段 | 退出码/信号/超时/截断/沙箱拒绝均为一等字段；`render` 生成紧凑文本 |
-| A3 状态靠记 | `term_state` + 结果中的 `cwd`/`reset`/`job_id` | 状态由插件从执行结果与服务中派生，不要求模型记忆 |
+| A3 状态靠记 | `term_state` + 结果中的 `cwd`/`reset`/`job_id`，并列出 `DSH_*` 变量名 | 状态由插件从执行结果与服务中派生，不要求模型记忆 |
 | A4 持久工具全有或全无 | 明确的 reset 语义与原因；交互式等待被检测并转给 `term_session` | 不修补未知状态，而是显式重置并告知 |
 | A5 长输出不友好 | `truncated.next_cursor` + `term_output` | 分页读取无需打开 spill 文件；仍报告 spill 路径以便用户核查全量 |
 | A6 交互门槛高 | `term_session(action)` 单一工具 + 组合指引 | 工具数量从 6 降到 1；能力不缩减（signal/close/list 等全部保留） |
@@ -124,16 +128,17 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 | A8 平台方言 | 按已挂载执行器决定方言；`term_state` 显示 `shell`；不翻译 | 错误提示包含当前方言与示例 |
 | A9 沙箱升级 | 沿用宿主审批；结构化结果中的 `sandbox.denied` 清楚标明"这是策略拒绝不是命令失败"，并提供最小升级建议 | 是否升级仍由用户审批决定；插件不自动提权 |
 | A10 提示词臃肿 | 台账式 `systemPrompt.section()` 指引替代重复描述；工具描述聚焦参数与返回值 | section 放在固定 order，内容随配置静态生成，保持 KV 缓存友好 |
+| A11 脚本文件爆炸 | `term_run(language: "python" \| "node", script)` 直接执行多行脚本；指引区要求"数据处理/解析/计算一律走 `term_run(language: "python", script)`，不要 `write` 一个 `.py` 再 `bash python script.py`" | 不引第二套执行器：脚本正文经 stdin 交给 `<python> -` / `<node> -`，仍走 `ctx.shell` 的沙箱与审批；`stdin` 留给 shell 方言以避免被脚本误用；`workdir` 下不产生一次性脚本文件 |
 | B1 界面文本墙 | `presentationMeta` 结构化卡片：退出码、耗时、截断、游标；`render` 文本仍保持可读 | Web 端由现有 presenter 派生，插件不写纯视觉内容进 session log |
 | B2 两套终端 | V1 先使用 `terminal-panel` 的既有能力；L3 可提供与终端面板一致的只读状态摘要 | 是否新增可视面板在 V2 评估 |
 | B4 重放标记误解析 | 结构化字段进入 `presentationMeta`，不再依赖解析结果文本中的 `[exit code: N]` | 插件自己的结果始终带结构化退出信息 |
 | C1 配置分散 | 插件 `Config` 统一"终端偏好"：默认超时、输出上限与分页大小、后台策略偏好、指引区开关；执行器本身的 `Config` 仍以宿主为准 | 插件不覆写执行器的 `maxTimeoutMs` 等强约束，只在其允许范围内表达偏好 |
-| C2 工具名冲突 | V1 使用 `term_*` 新工具名并可选禁用/退出宿主的裸 `bash`/`pwsh`（通过 `ctx.tools.restrict()` 或组合行 `disabled`），由用户选择是否切换 | 不修改宿主源码 |
+| C2 工具名冲突 | V1 使用 `term_*` 新工具名，并且**默认隐藏**宿主的一次性 `bash`/`pwsh`（`disableHostTools` 默认 `["bash","pwsh"]`，通过 `ctx.tools.restrict()` 隐藏），让模型只看到 `term_*` 一套入口；持久工具、`job_*`、`terminal_*` 不受影响 | 不修改宿主源码；用户可把 `disableHostTools` 设成 `[]` 恢复共存 |
 
 ### 3.4 与现有工具共存的策略
 
-- **默认共存**：插件默认只注册 `term_*` 工具；宿主的 `bash`/`pwsh`/`job_*` 保持可用。指引区告诉模型优先使用 `term_*` 完成日常命令，遇到 `term_*` 不可用时使用宿主工具。
-- **可选替换**：配置 `disableHostTools: string[]`（默认空）可调用 `ctx.tools.restrict()` 移除宿主的裸 `bash`/`pwsh`（不改变持久工具与 job 工具），让模型只看到一套入口。默认**不替换**，保持低风险。
+- **默认隐藏宿主一次性工具**：`Config.disableHostTools` 默认 `["bash", "pwsh"]`。插件在 `apply` 内对已挂载执行器对应的方言名调用 `ctx.tools.restrict()`，使模型只看到 `term_run`；卸载时 `ctx.tools.restrict()` 随 effect 失效，宿主工具自动恢复。持久工具（`tool-bash-persistent` 等若挂载）、`job_*`、`terminal_*` 不受影响。
+- **可配置共存**：把 `disableHostTools` 设为 `[]` 即回到"默认共存"：`term_run` 与宿主 `bash`/`pwsh` 同时可见，由指引区告诉模型优先使用 `term_run`。
 - **不接管**：不替换 `job_output`/`job_kill`/`job_list`，后台一体沿用；不重命名 `terminal_*`（若宿主已挂载 `tool-terminal` 与 `term_session` 同时存在，指引区优先推荐 `term_session`）。
 
 ### 3.5 数据流与架构
@@ -148,6 +153,7 @@ GracefulTerminal 插件（Host 半）
   ├─ 终端指引 section（systemPrompt.section）
   └─ 适配器
        ├─ ShellAdapter   ──► ctx.shell (resolve/execute)  ──► bash-sandbox / pwsh-sandbox
+       ├─ ScriptAdapter  ──► Python 解释器（stdin 执行）/ Node（stdin 执行）  ──► 经 ctx.shell 同一执行器
        ├─ JobAdapter     ──► ctx.jobs（promote/collect/kill 由宿主 job 工具完成）
        └─ TerminalAdapter──► ctx.terminals (open/send/read/signal/close/list) ──► terminal-bash / terminal-panel
 ```
@@ -159,13 +165,15 @@ GracefulTerminal 插件（Host 半）
 - 插件不新增 session 事件类型；工具结果本身会作为 session 记录的一部分（宿主工具结果），`presentationMeta` 作为结果元数据被保存以支持重放。
 - 不在会话记录里写入纯视觉数据；`term_state` 的输出给出的是当前派生摘要，不改变历史。
 - 长输出续读（`term_output`）返回的内容是新工具结果，不是对旧结果的修改；游标是插件内部状态（按 `session`/`agent` 维度），属于可丢弃的视图缓存，不跨重启保证。
+- 脚本正文作为 `term_run` 的工具参数进入会话记录（与 `command` 同等）；不以文件名进入工作区。
 
 ### 3.7 安全与权限
 
-- 执行路径只经 `ctx.shell`/`ctx.terminals`，因此沙箱模式（read-only / workspace-write / danger-full-access）、网络与文件控制、审批升级全部由宿主强制；插件不得绕过或复刻策略判断。
+- 执行路径只经 `ctx.shell`/`ctx.terminals`，因此沙箱模式（read-only / workspace-write / danger-full-access）、网络与文件控制、审批升级全部由宿主强制；插件不得绕过或复刻策略判断。脚本执行同样经 `ctx.shell.resolve/execute`，因此沙箱与审批一致生效。
 - `term_run` 不新增提权参数；被沙箱拒绝时在结果中明确返回 `sandbox.denied` 与当前模式，并在指引区引导模型只在真实拒绝后按宿主方式申请最小升级。
 - 输出内容不写入任何提示词之外的持久存储；spill 文件由执行器管理。
 - `term_session` 控制权规则由 `terminal-panel`/`terminal_controller` 决定，插件只转述结构化错误（如 `USER_CONTROLS`）。
+- `term_state` 只暴露变量**名**，不暴露变量值；`term_run(language: "python" | "node", script)` 的脚本正文只经 stdin 传给解释器，不落盘。
 
 ### 3.8 配置（草拟）
 
@@ -176,28 +184,29 @@ GracefulTerminal 插件（Host 半）
 | `enablePersistent` | false | 是否向模型提供持久 shell 选项 |
 | `enableSessions` | auto | `auto` = 若 `ctx.terminals` 已挂载则提供 `term_session`；`always` 要求它，否则加载失败 |
 | `guide` | true | 是否注册 system prompt 指导 section |
-| `disableHostTools` | `[]` | 要隐藏的宿主工具名（仅限 `bash`/`pwsh`） |
+| `disableHostTools` | `["bash", "pwsh"]` | 要隐藏的宿主工具名（仅限 `bash`/`pwsh`）；默认隐藏一次性宿主工具，设 `[]` 恢复共存 |
 
 ### 3.9 与宿主工具的边界与风险
 
 | 风险 | 说明 | 应对 |
 |---|---|---|
-| 工具重复 | 模型同时看到 `bash` 与 `term_run`，可能选错或重复 | 指引区明确优先级；`term_run` 名称与描述和宿主区分；可配置隐藏宿主工具 |
-| 上下文成本 | 新增工具与 section 占用 token | 保持工具少量（V1 共 4 个）、描述精简；section 固定文本 prefix-stable |
+| 工具重复 | 默认隐藏 `bash`/`pwsh` 后只剩 `term_run`；若用户把 `disableHostTools` 设为 `[]` 则模型同时看到两套 | `disableHostTools` 默认隐藏；共存时由指引区明确优先级 |
+| 上下文成本 | 新增工具与 section 占用 token | 保持工具少量（V1 共 3 个）、描述精简；section 固定文本 prefix-stable |
 | 会话重放 | 新 `presentationMeta` 字段需纯函数、可重放 | `presentationMeta` 纯函数化并测试 |
 | 版本兼容 | 源码版本（0.4.0-alpha.1）与本机运行版本（0.2.2-rc.5）可能 API 细节不同 | 实现前用运行中 DSH 的 `dsh-doc` 参考核对；仅使用 `dsh-doc` 中列出的公开接口 |
 | 用户接管终端 | 用户输入后 Agent `terminal_send` 被拒 | 返回结构化原因并提示在终端栏交还控制权，不自动抢回 |
 | 后台 job 无超时 | 后台进程没有执行器超时 | 沿用 `job_kill`/owner 释放；提示模型及时清理 |
+| 脚本解释器缺失 | 目标机器没有 `python`/`node` 可执行文件时脚本执行失败 | 返回 `SCRIPT_RUNTIME_UNAVAILABLE`，指引模型回退为 `language: "shell"` 或先确认解释器路径；V1 不内置解释器 |
 
 ### 3.10 验收与里程碑
 
 **M0 设计（本阶段）**：目录骨架、设计文档、V1 规格、实现备注。
 
 **M1 最小可用**：
-- `term_run`（一次性，结构化结果、截断游标）、`term_output`、`term_state` 三个工具；
+- `term_run`（一次性，结构化结果、截断游标、`language: "shell" | "python" | "node"` 脚本免落盘）、`term_output`、`term_state`（含 `DSH_*` 变量名）、默认隐藏宿主 `bash`/`pwsh`；
 - 指引 section；
 - HMR 安全测试、参数校验测试、`presentationMeta` 纯函数测试；
-- 经 `plugin_manager` 安装并在新会话里用真实任务验证（构建、既有沙箱模式、截断分页、超时 promote）。
+- 经 `plugin_manager` 安装并在新会话里用真实任务验证（构建、既有沙箱模式、截断分页、超时 promote、脚本免落盘、`disableHostTools` 隐藏与卸载恢复）。
 
 **M2 持久与交互**：
 - `term_session`（基于 `ctx.terminals`；未挂载时自动不注册并给出配置说明）；
@@ -208,11 +217,18 @@ GracefulTerminal 插件（Host 半）
 - 与 `terminal-panel` 的只读状态对齐；可选的终端状态面板（评估）；
 - 配置预设（保守/标准/全量）。
 
-### 3.11 开放问题
+### 3.11 已决问题与开放问题
 
-1. 工具名最终采用 `term_*` 还是 `shell_*`？（需权衡模型先验：`bash`/`shell` 先验更强，`term_*` 与宿主 `terminal_*` 区分清晰。）
-2. `term_session` 的 `action` 分派与宿主 6 个 `terminal_*` 共存时，是否需要让用户二选一隐藏？
-3. `term_state` 是否需要暴露已导出变量名（可能含敏感名称）？默认只暴露名称不含值，且需确认无密钥泄漏风险。
-4. 分页游标是否需要跨进程重启保留？V1 定位为会话内有效，重启后需要重新执行命令。
-5. 是否要将 `enablePersistent` 默认打开（让模型可自选持久模式），还是保持关闭以降低风险？
-6. 是否需要为 `term_run` 注册到 `timeout-policy`（工具级超时）而不是使用执行器的 `BASH_TIMEOUT` 路径？两者语义不同，需要确认宿主对插件工具的支持方式。
+已决（按用户反馈定稿）：
+
+1. **工具名统一用 `term_*`**。`term_*` 与宿主实验性 `terminal_*` 区分清晰：本插件是一次性/编排层入口，宿主 `terminal_*` 是 PTY 交互底层。
+2. **可以默认隐藏宿主一次性 `bash`/`pwsh`**（`disableHostTools` 默认 `["bash", "pwsh"]`）。
+3. **`term_state` 可以显示变量名**：只显示变量名，不显示变量值；包括 `ctx.shellEnv.list()` 的 `DSH_*` 变量与持久 shell 已声明的变量名。
+
+仍开放：
+
+4. `term_session` 的 `action` 分派与宿主 6 个 `terminal_*` 共存时，是否需要让用户二选一隐藏？
+5. 分页游标是否需要跨进程重启保留？V1 定位为会话内有效，重启后需要重新执行命令。
+6. 是否要将 `enablePersistent` 默认打开（让模型可自选持久模式），还是保持关闭以降低风险？
+7. 是否需要为 `term_run` 注册到 `timeout-policy`（工具级超时）而不是使用执行器的 `BASH_TIMEOUT` 路径？两者语义不同，需要确认宿主对插件工具的支持方式。
+8. `term_run(language: "python" | "node", script)` 是否要支持 `inputs` 内联数据与 `files` 临时目录参数，还是 V1 只支持 `script` 经 stdin 执行？

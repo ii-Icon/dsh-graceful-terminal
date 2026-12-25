@@ -5,6 +5,7 @@
 - 阶段：**设计**（目录骨架 + 设计文档 + V1 规格）。没有可运行的 `lib/` 产物。
 - 构建方式：V1 拟使用 TypeScript + `tsdown` 打包 Host 半（`src/index.ts` → `lib/index.js` + `lib/types`），Client 半（`lib/client.js`）在 V2 需要时再加；构建配置模仿 `deepseek-harness/packages/client/tsdown.client.ts` 的 `clientBundle` 预设只用于 Client 半，Host 半用普通 tsdown/tsc。
 - `package.json` 中的 `main`/`exports` 指向 `./lib/index.js`；在 `pnpm run build` 产出前安装会被宿主拒绝（文件缺失），符合"Misconfiguration fails loud"。
+- 已按设计评审确定：工具名统一 `term_*`；`disableHostTools` 默认 `["bash", "pwsh"]`（默认隐藏宿主一次性工具）；`term_state` 列出环境变量名而不列出值；`term_run` 支持 `language: "python" | "node"` + `script` 免落盘执行。
 
 ## 2. 目录约定
 
@@ -20,13 +21,13 @@ plugins/dsh-graceful-terminal/
 ├─ docs/preview.svg      # 英文预览图 640×360
 ├─ docs/preview.zh.svg   # 中文预览图 640×360
 ├─ src/                  # 源码（待实现）
-│  ├─ index.ts           # apply：注册服务/工具/section
-│  ├─ config.ts          # Config Schema
+│  ├─ index.ts           # apply：注册服务/工具/section；默认隐藏宿主 bash/pwsh
+│  ├─ config.ts          # Config Schema（含 disableHostTools 默认 ["bash","pwsh"]）
 │  ├─ state.ts           # 每 Agent 状态视图与游标
-│  ├─ tools/term-run.ts
+│  ├─ tools/term-run.ts       # 含 language/script 分支（python - / node - 经 stdin）
 │  ├─ tools/term-output.ts
-│  ├─ tools/term-state.ts
-│  └─ adapters/          # shell / jobs / terminals 适配
+│  ├─ tools/term-state.ts     # 含 env.dsh / env.session（仅变量名）
+│  └─ adapters/          # shell / script / jobs / terminals 适配
 ├─ tests/                # 单元与 Loader 集成测试（待实现）
 ├─ DESIGN.md
 ├─ V1-SPEC.md
@@ -54,19 +55,20 @@ plugins/dsh-graceful-terminal/
 
 ## 6. 第一次实现的具体顺序
 
-1. 在运行中 DSH 里用 `dsh-doc` 核对 V1-SPEC §9 的 7 项公开接口。
-2. `src/config.ts` + 测试（加载失败用例）。
-3. `src/adapters/shell.ts`：封装 `ctx.shell.resolve/execute`，输出 `TermRunResult`（先不接 jobs promote，用 `'kill'` 验证主流程）。
-4. `src/tools/term-run.ts`、`term-output.ts`、`term-state.ts` 及 `apply`。
+1. 在运行中 DSH 里用 `dsh-doc` 核对 V1-SPEC §9 的 8 项公开接口（含 `ctx.tools.restrict()` 一次隐藏多个工具名、`ctx.shellEnv.list()` 与解释器路径解析）。
+2. `src/config.ts` + 测试（加载失败用例；`disableHostTools` 缺省为 `["bash","pwsh"]`）。
+3. `src/adapters/shell.ts`：封装 `ctx.shell.resolve/execute`，输出 `TermRunResult`（先不接 jobs promote，用 `'kill'` 验证主流程）；同文件接 `language: "python" | "node"` 分支（`<python> -` / `<node> -` 经 stdin 传 `script`）。
+4. `src/tools/term-run.ts`、`term-output.ts`、`term-state.ts`（`env.dsh` 来自 `ctx.shellEnv.list()`，仅 `key/description/contributor`）及 `apply`（默认 `disableHostTools` 隐藏宿主 `bash`/`pwsh`）。
 5. 接入 jobs promote（复用宿主 `tool-bash` 的做法）与 sandbox 拒绝事实解析。
-6. 指引 section（或按核对结果降级）。
-7. 构建 → `plugin_manager` 安装 → 新会话真实任务验证（成功、非零退出、截断分页、超时 promote、沙箱拒绝、取消）。
+6. 指引 section（或按核对结果降级），文本包含“不要写一次性 .py 文件，改用 `term_run(language: "python", script)`”。
+7. 构建 → `plugin_manager` 安装 → 新会话真实任务验证（成功、非零退出、截断分页、超时 promote、沙箱拒绝、取消、python 脚本免落盘不新增文件、默认隐藏 `bash`/`pwsh` 与卸载恢复）。
 8. 补 HMR 与配置测试。
 
 ## 7. 风险与待定
 
-- **工具名先验**：`term_run` 不如 `bash` 直观，模型可能继续调用宿主 `bash`；指引 section 与描述需强调"结构化结果"，并在首个真实任务中观察模型选择。
+- **工具名与默认隐藏**：`term_run` 不如 `bash` 直观；默认隐藏宿主 `bash`/`pwsh` 后模型只看到 `term_run`，若模型不认可用 `disableHostTools: []` 恢复共存。首个真实任务中观察模型选择。
 - **promote 语义**：`on_timeout: 'promote'` 需要 `ctx.jobs` 的 attached/detach 能力；若 0.2.2-rc.5 未公开给第三方插件，V1 降级为 `'kill'` 并在 `notes`/文档标注，不阻塞发布。
 - **游标容量**：被截断输出可能很大；V1 只保存续读所需引用（spill 路径 + 偏移）而不是复制全文；若执行器不提供 spill 路径，则需在插件内按页缓存并设置总上限，超限丢弃并返回 `CURSOR_EXPIRED`。
 - **跨重启**：游标与会话内状态不跨进程重启保留；重启后 `term_output` 返回 `CURSOR_UNKNOWN` 并提示重新运行命令。
+- **脚本解释器**：`python`/`node` 可执行文件在目标机器可能不存在或不在 PATH；优先使用 `ctx.shellEnv`/`process.execPath` 暴露的随包路径，找不到时返回 `SCRIPT_RUNTIME_UNAVAILABLE` 并引导回退 `language: "shell"`。插件不内置解释器。
 - **安全文本**：结果文本可能包含 ANSI 控制序列或敏感输出；`render` 按执行器原样返回文本，不做内容改写；不把输出写入插件外的地方。

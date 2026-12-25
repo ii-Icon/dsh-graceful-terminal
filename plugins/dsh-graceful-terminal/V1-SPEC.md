@@ -8,9 +8,9 @@ V1 交付三个模型侧工具和一个 system prompt section：
 
 | 交付物 | 必选 | 依赖的宿主服务 |
 |---|---|---|
-| `term_run` | 是 | `tools`、`shell`、`systemPrompt`（`shellEnv` 可选；`jobs` 可选） |
+| `term_run` | 是 | `tools`、`shell`、`systemPrompt`（`shellEnv`、`workingDirectory` 可选；`jobs` 可选） |
 | `term_output` | 是 | `tools` |
-| `term_state` | 是 | `tools`（`shell`/`terminals`/`jobs` 可选） |
+| `term_state` | 是 | `tools`（`shell`/`shellEnv`/`workingDirectory`/`jobs`/`terminals` 可选） |
 | 指引 section | 由 `Config.guide` 控制（默认开） | `systemPrompt` |
 
 V1 **不包含** `term_session`（放到 V2，见 [DESIGN.md](DESIGN.md) §3.2）。V1 **不**注册持久 shell 工具。
@@ -25,7 +25,7 @@ export interface Config {
   pageSizeBytes: number
   /** 是否注册 system prompt 终端使用指引。 */
   guide: boolean
-  /** 隐藏的宿主工具名；仅允许 bash/pwsh。 */
+  /** 隐藏的宿主工具名；仅允许 bash/pwsh。默认隐藏宿主一次性工具；设为 [] 恢复共存。 */
   disableHostTools: string[]
 }
 ```
@@ -33,7 +33,7 @@ export interface Config {
 - `defaultTimeoutMs`：默认 `120000`（与 `bash-local`/`pwsh-local` 的 `timeoutMs` 默认值一致；以运行中 DSH 的配置目录为准核对）。仅在 `term_run.timeout` 缺省时作为请求值传给 `ctx.shell.resolve`。
 - `pageSizeBytes`：默认 `16384`，最小 256。
 - `guide`：默认 `true`。
-- `disableHostTools`：默认 `[]`；每个元素只能是 `bash` 或 `pwsh`；在 `apply` 内用 `ctx.tools.restrict()` 隐藏，卸载自动失效。
+- `disableHostTools`：默认 `["bash", "pwsh"]`；每个元素只能是 `bash` 或 `pwsh`；在 `apply` 内用 `ctx.tools.restrict()` 隐藏，卸载自动失效。用户传 `[]` 即恢复"与宿主共存"。
 - 非法配置（如 `pageSizeBytes < 256`、`disableHostTools` 含未知值）必须在加载时失败。
 
 ## 3. `term_run`
@@ -43,14 +43,16 @@ export interface Config {
 | 参数 | 类型 | 必选 | 说明 |
 |---|---|---|---|
 | `description` | string | 是 | active voice，5–10 词，展示在 UI；非空 |
-| `command` | string | 是 | 当前方言下的命令（bash 或 pwsh，由组合决定） |
-| `workdir` | string | 否 | 相对路径基于 Session 当前目录解析 |
+| `command` | string | 条件 | `language` 缺省或为 `"shell"` 时必选：当前方言下的命令（bash 或 pwsh，由组合决定） |
+| `language` | `"shell" \| "python" \| "node"` | 否 | 缺省 `"shell"` |
+| `script` | string | 条件 | `language` 为 `"python"`/`"node"` 时必选：多行脚本正文；经 stdin 交给对应解释器执行，不写入工作区文件 |
+| `workdir` | string | 否 | 相对路径基于 Session 当前目录解析；脚本的 `process.cwd()`/`os.getcwd()` 即此目录 |
 | `timeout` | number | 否 | 毫秒；执行器裁剪到 `[1, maxTimeoutMs]`；缺省用 `Config.defaultTimeoutMs` |
 | `on_timeout` | `"promote" \| "kill"` | 否 | 默认 `promote`：超时后命令留在后台成为 job；`kill` 则终止 |
 | `max_bytes` | number | 否 | 本次结果中 stdout/stderr 各自的展示上限（不超过执行器输出上限） |
-| `stdin` | string | 否 | 小文本写入 stdin 后关闭；缺省不写 |
+| `stdin` | string | 否 | 仅 `language` 为 `"shell"` 时可用：小文本写入 stdin 后关闭；缺省不写。非 shell 时 `stdin` 被解释器占用，传入 `stdin` 属参数错误 |
 
-`description` 在 schema 中的顺序在 `command` 之前。
+`description` 在 schema 中的顺序在 `command` 之前。参数校验以"恰好二选一"为准：`language: "shell"` 时必须给 `command` 且不能给 `script`；`language: "python"`/`"node"` 时必须给 `script` 且不能给 `command`。
 
 ### 3.2 返回值（规范 JSON，`output.schema`）
 
@@ -65,6 +67,7 @@ type TermRunResult =
       killed: boolean
       duration_ms: number
       shell: 'bash' | 'pwsh'
+      language: 'shell' | 'python' | 'node'
       cwd: string
       stdout: OutputChunk
       stderr: OutputChunk
@@ -74,6 +77,7 @@ type TermRunResult =
       kind: 'background'
       job_id: string
       shell: 'bash' | 'pwsh'
+      language: 'shell' | 'python' | 'node'
       cwd: string
       note: string
     }
@@ -81,6 +85,7 @@ type TermRunResult =
       kind: 'promoted'
       job_id: string
       shell: 'bash' | 'pwsh'
+      language: 'shell' | 'python' | 'node'
       cwd: string
       note: string
     }
@@ -97,21 +102,28 @@ type OutputChunk = {
 - `ok`：`exit_code === 0 && !signal && !timed_out && !killed`。非零退出不是工具错误结果（沿用宿主约定 `[exit code: N]` 语义，但以结构化字段呈现）。
 - `cwd`：`ctx.shell.resolve()` 解析后的绝对工作目录（`spec.workdir`）。
 - `shell`：由挂载的执行器决定。判断方式以 `ctx.shell.spawnSpec`/执行器自身公开字段或 `process.platform` 为准；实现处必须写注释说明获取途径。
+- `language`：本次执行的脚本语言。
 - `sandbox.denied`：结果文本或结果结构中存在沙箱拒绝事实时置 `true`（如 `[sandbox: file access denied under <mode> mode]`）；`mode` 取自本次会话的沙箱策略/拒绝文本。拒绝是策略事实，不是命令失败。
 - 截断：`OutputChunk.truncated` 为真时必须有 `cursor`；游标是插件内不透明字符串，按 `session`/`agent` 维度保存被截断的输出（存 spill 文件时由执行器给出路径；插件只存续读所需的引用/偏移）。
 - `duration_ms`：从 `execute()` 开始到 `result()` 结束的时间；`kind: 'promoted'` 时记录前台等待已用的时间。
 
 ### 3.3 执行流程
 
-1. 校验参数（`description` 非空、`timeout > 0`、`on_timeout` 合法、`max_bytes > 0`）。
-2. 构造 `ShellExecRequest`：`command`、`workdir`、`timeoutMs`、`onExpiry: on_timeout === 'kill' ? 'kill' : 'none'`、`stdin`、`signal: exec.signal`、`stdoutMaxBytes`，如有 `ctx.shellEnv` 则附加 `dshEnv` 快照。
-3. `const spec = ctx.shell.resolve(request)` 后调用 `ctx.shell.execute(spec)`。`timeout` 超限由执行器裁剪。
-4. `on_timeout: 'promote'` 且存在 `ctx.jobs` 时：命令一开始就注册为 attached job（或按宿主 `tool-bash` 的同等做法），等待到 `timeout`；超时后 detach 并返回 `kind: 'promoted'` 与 `job_id`，已产生的输出作为该 job 的首次可读输出。
+1. 校验参数（`description` 非空、`timeout > 0`、`on_timeout` 合法、`max_bytes > 0`、`command`/`script` 恰好二选一、非 shell 时不得传 `stdin`）。
+2. 解析方言：由挂载的 `ctx.shell` 执行器决定（bash 或 pwsh），失败则 `SHELL_UNAVAILABLE`。
+3. 构造 `ShellExecRequest`：
+   - `language: "shell"`：`command` 原样作为命令；`stdin` 原样透传。
+   - `language: "python"`：`command` 为 `<python> -`（从 stdin 读脚本），`stdin` 为 `script`；`<python>` 的选择顺序：`ctx.shellEnv` 若暴露随包 Python 路径（与 `load_workspace_dependencies` 同源的公开接口）则优先，否则 `python`（Windows 为 `python`，POSIX 为 `python3`；以运行中 `dsh-doc` 核对）。
+   - `language: "node"`：`command` 为 `<node> -`，`stdin` 为 `script`；`<node>` 优先 `process.execPath`（DSH 自带 Node）或执行器可见的 `node`。
+   - 其余字段一致：`workdir`、`timeoutMs`、`onExpiry: on_timeout === 'kill' ? 'kill' : 'none'`、`signal: exec.signal`、`stdoutMaxBytes`，如有 `ctx.shellEnv` 则附加 `dshEnv` 快照。
+   - 脚本经 stdin 传入，因此 `workdir` 下不产生临时脚本文件；执行器若产生临时文件（如 heredoc 临时文件）由执行器管理。
+4. `const spec = ctx.shell.resolve(request)` 后调用 `ctx.shell.execute(spec)`。`timeout` 超限由执行器裁剪。
+5. `on_timeout: 'promote'` 且存在 `ctx.jobs` 时：命令一开始就注册为 attached job（或按宿主 `tool-bash` 的同等做法），等待到 `timeout`；超时后 detach 并返回 `kind: 'promoted'` 与 `job_id`，已产生的输出作为该 job 的首次可读输出。
    - 若 `ctx.jobs` 不存在或 `promoteOnTimeout` 不可能（无 job registry），则回退为执行器的 `'kill'` 超时路径，结果 `timed_out: true, killed: true`。
-5. `on_timeout: 'kill'`：直接使用执行器的 `'kill'` 策略，返回 `kind: 'foreground'` 且 `timed_out` 可能为真。
-6. `exec.signal` 触发时：停止等待，按宿主约定让工具返回被中止（抛出/返回中止错误，遵循根规范"遵守 `exec.signal`"）。
-7. 基础设施失败（如工作目录不可用、shell 不存在）由 `ctx.shell.execute`/`result()` reject；插件把它转为带稳定 `code` 的 `HarnessError` 子类（如 `SHELL_UNAVAILABLE`、`WORKDIR_UNAVAILABLE`），而不是吞掉。
-8. **只读结果**：写入 `ctx.jobs` 与游标状态，不能修改 session log；不依赖全局可变状态。
+6. `on_timeout: 'kill'`：直接使用执行器的 `'kill'` 策略，返回 `kind: 'foreground'` 且 `timed_out` 可能为真。
+7. `exec.signal` 触发时：停止等待，按宿主约定让工具返回被中止（抛出/返回中止错误，遵循根规范"遵守 `exec.signal`"）。
+8. 基础设施失败由 `ctx.shell.execute`/`result()` reject；插件把它转为带稳定 `code` 的 `HarnessError` 子类（如 `SHELL_UNAVAILABLE`、`WORKDIR_UNAVAILABLE`、`SCRIPT_RUNTIME_UNAVAILABLE`），而不是吞掉。
+9. **只读结果**：写入 `ctx.jobs` 与游标状态，不能修改 session log；不依赖全局可变状态。
 
 ### 3.4 渲染与展示
 
@@ -124,11 +136,11 @@ type OutputChunk = {
   [truncated 40000 of 132000 bytes; call term_output with cursor "c-…" for the next page]
   ```
 
-  不生成重复的 `[exit code: N]` 行（结构化字段已经给出）。
+  不生成重复的 `[exit code: N]` 行（结构化字段已经给出）。脚本执行时在首行注明 `language`，如 `exit 0 · python · 312ms · cwd D:\WorkSpace\proj`。
 - `output.presentationMeta(_args, value)`：纯函数，返回可重放 JSON：
 
   ```ts
-  { kind, exit_code, signal, timed_out, killed, duration_ms, shell, cwd,
+  { kind, exit_code, signal, timed_out, killed, duration_ms, shell, language, cwd,
     truncated: boolean, cursor: string | null, sandbox_denied: boolean,
     job_id?: string }
   ```
@@ -140,11 +152,12 @@ type OutputChunk = {
 
 | 情况 | 类型 | code |
 |---|---|---|
-| 参数非法 | `ToolArgsError` | `INVALID_ARGS` |
+| 参数非法（含 `command`/`script` 不匹配、非 shell 传 `stdin`） | `ToolArgsError` | `INVALID_ARGS` |
 | 无调用 Agent（需要 owner 时） | `ToolContextUnavailableError` | `TOOL_CONTEXT_UNAVAILABLE` |
 | 取消 | 宿主中止约定 | `ABORTED` |
 | shell 不可用 | `HarnessError` 子类 | `SHELL_UNAVAILABLE` |
 | 工作目录不可用 | `HarnessError` 子类 | `WORKDIR_UNAVAILABLE` |
+| `python`/`node` 解释器不可用 | `HarnessError` 子类 | `SCRIPT_RUNTIME_UNAVAILABLE` |
 | 游标不存在/过期 | `HarnessError` 子类 | `CURSOR_UNKNOWN` |
 | 宿主无 `ctx.terminals`（V2 用） | `HarnessError` 子类 | `TERMINAL_UNAVAILABLE` |
 
@@ -190,15 +203,19 @@ type OutputChunk = {
   session_cwd: string | null
   jobs: { job_id: string; kind: string; status: string }[]   // 来自 ctx.jobs，若可用；仅当前 Agent 可读的 job
   terminals: { sessionId: string; name: string; status: string; cwd?: string; control?: 'agent' | 'user' }[]  // 来自 ctx.terminals.list()（若可用）
-  notes: string[]  // 例如 ["persistent shell not enabled in v1", "jobs service unavailable"]
+  env: {
+    dsh: { name: string; description?: string; contributor?: string }[]   // 来自 ctx.shellEnv.list()：变量名与说明，不含值
+    session: string[]   // 最近一次 term_run 快照中 dshEnv 的键名，不含值
+  }
+  notes: string[]  // 例如 ["persistent shell not enabled in v1", "jobs service unavailable", "shellEnv service unavailable"]
 }
 ```
 
 - 只读；不修改任何状态。
 - 可选服务一律 `ctx.get('name')`；不可用时对应字段为空数组并写入 `notes`。
-- `session_cwd`：Session 当前工作目录（来自宿主工作目录服务或最近一次 `term_run` 的解析结果；以运行中 DSH 可用的公开接口为准）。
+- `session_cwd`：Session 当前工作目录（来自 `ctx.workingDirectory.ensure(agent, signal)` 或最近一次 `term_run` 的解析结果；以运行中 DSH 可用的公开接口为准）。
 - 终端列表仅返回当前 Agent 拥有的会话；用户控制态用 `control: 'user'` 表示（V2 再细化）。
-- 不返回环境变量值；V1 不暴露变量名。
+- **环境变量只返回名字，不返回值**：`env.dsh` 来自 `ctx.shellEnv.list()`（`BashEnvVariableInfo`：`key`/`description`/`contributor`），`env.session` 来自最近一次 `term_run` 的 `dshEnv` 键名。V1 不提供 `env` 的值字段；若 V2 增加持久 shell，同样只列持久 shell 已声明的变量名。
 
 ## 6. 指引 section
 
@@ -206,8 +223,9 @@ type OutputChunk = {
 
 ```
 Prefer term_run for shell commands; it returns exit code, cwd, truncation, and sandbox facts as structured fields.
+For data processing, parsing, or calculation, pass a script to term_run with language "python" (or "node") and the script field; do not write a one-off .py file and run it with bash.
 Read a truncated result with term_output and its cursor instead of re-running the command.
-Call term_state when you need the current shell, session directory, or background jobs.
+Call term_state when you need the current shell, session directory, background jobs, or the names of injected DSH_* variables.
 A non-zero exit code is a result to interpret, not a tool error; check sandbox.denied before retrying with broader access.
 ```
 
@@ -217,17 +235,17 @@ A non-zero exit code is a result to interpret, not a tool error; check sandbox.d
 ## 7. HMR 与清理
 
 - 所有工具注册、section 注册、`ctx.tools.restrict()` 调用、事件监听、定时器都在 `apply` 内经 `ctx.effect`/registry disposer 注册。
-- 卸载后再次加载：工具不重复、`restrict` 不残留、游标状态重新为空。
+- 卸载后再次加载：工具不重复、`restrict` 不残留（宿主 `bash`/`pwsh` 恢复可见）、游标状态重新为空。
 - 适配器不持有 `setInterval`；等待 promotion 的超时用可取消的 timer 并随 `exec.signal` 清理。
 
 ## 8. 测试清单
 
 | 层 | 用例 |
 |---|---|
-| 单元 | 参数校验各失败路径；`on_timeout` 两值；`max_bytes` 分页与 UTF-8 边界；游标隔离（两个 Agent 互读不到）；`presentationMeta` 只含白名单字段且为纯函数 |
-| 集成（Loader 真实组合） | `term_run` 返回结构化字段；非零退出 `ok=false`；截断后 `term_output` 续读直到 `done`；`on_timeout: promote` 产生 `job_id` 且 `job_output` 可读；`on_timeout: kill` 返回 `timed_out`；沙箱拒绝结果 `sandbox.denied=true`；`term_state` 在无 `jobs`/无 `terminals` 时返回空数组 + notes |
-| HMR | 加载→注册→卸载→断言工具/section/restrict 全部释放→再次加载成功 |
-| 配置 | 非法 `Config` 加载失败；`disableHostTools: ["bash"]` 后 `bash` 不可见、`pwsh` 仍可见；`guide: false` 不注册 section |
+| 单元 | 参数校验各失败路径（含 `command`/`script` 不匹配、非 shell 传 `stdin`）；`on_timeout` 两值；`max_bytes` 分页与 UTF-8 边界；游标隔离（两个 Agent 互读不到）；`presentationMeta` 只含白名单字段且为纯函数 |
+| 集成（Loader 真实组合） | `term_run` 返回结构化字段；非零退出 `ok=false`；截断后 `term_output` 续读直到 `done`；`on_timeout: promote` 产生 `job_id` 且 `job_output` 可读；`on_timeout: kill` 返回 `timed_out`；沙箱拒绝结果 `sandbox.denied=true`；`term_run(language: "python", script)` 成功执行且 `workdir` 不新增脚本文件；解释器缺失返回 `SCRIPT_RUNTIME_UNAVAILABLE`；`term_state` 在无 `jobs`/无 `terminals`/无 `shellEnv` 时返回空数组 + notes，有 `shellEnv` 时 `env.dsh` 只含名字不含值 |
+| HMR | 加载→注册→卸载→断言工具/section/restrict 全部释放（`bash`/`pwsh` 恢复可见）→再次加载成功 |
+| 配置 | 非法 `Config` 加载失败；默认 `disableHostTools` 下 `bash`/`pwsh` 不可见；`disableHostTools: []` 时两者可见；`disableHostTools: ["bash"]` 后仅 `bash` 不可见；`guide: false` 不注册 section |
 | 取消 | 前台运行中 abort `exec.signal`，工具中止且不残留 job/timer |
 | 可重放 | 保存结果后重放，`presentationMeta` 与 `render` 输出与首次一致 |
 
@@ -236,7 +254,8 @@ A non-zero exit code is a result to interpret, not a tool error; check sandbox.d
 1. `ctx.shell` 的准确方法签名与 `ShellRunResult` 字段名（`exitCode`、`signal`、`timedOut`、`stdout.text` 等）在 0.2.2-rc.5 的可用性。
 2. `ctx.jobs` 的 `start`/`detach` 接口是否对第三方插件开放（`tool-bash` 使用了它）。
 3. `ctx.systemPrompt.section()` 的注册形式；若不可用，回退为宿主允许的其他静态提示机制或不做指引（并在文档标注）。
-4. `ctx.tools.restrict()` 的准确签名与作用域（是否仅影响当前 Agent）。
-5. `ctx.shellEnv` 的可选字段/读取方式；`dshEnv` 需要哪些键。
+4. `ctx.tools.restrict()` 的准确签名与作用域（是否仅影响当前 Agent；默认隐藏 `bash`/`pwsh` 时同一调用能否同时隐藏多个名字）。
+5. `ctx.shellEnv` 的可选字段/读取方式（`list()` 是否在 0.2.2-rc.5 可用）；`dshEnv` 需要哪些键。
 6. 宿主是否对第三方工具应用 `timeout-policy`；`term_run` 是否需要暴露自身的工具级超时。
-7. 运行中 DSH 是否存在 `ctx.workingDirectory` 或 Session cwd 的等价公开接口，用于 `term_state.session_cwd`。
+7. 运行中 DSH 是否存在 `ctx.workingDirectory.ensure(agent, signal)` 或 Session cwd 的等价公开接口，用于 `term_state.session_cwd`。
+8. 解释器解析：`ctx.shellEnv.list()` 中是否暴露随包 Python/Node 的路径（或 `load_workspace_dependencies` 同源的公开接口）；`process.execPath` 在执行器内是否是可见的 Node 路径。
