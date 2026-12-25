@@ -1,7 +1,7 @@
 /**
- * Script-language shell prologues. The script body arrives on stdin, is kept
- * in the shell's memory for the duration of the call, and is handed to the
- * interpreter without ever touching the workspace filesystem.
+ * Script-language shell prologues. The script body reaches the interpreter on
+ * stdin, is kept in the shell's memory for the duration of the call, and never
+ * touches the workspace filesystem.
  * @module dsh-graceful-terminal/scripts
  */
 
@@ -19,24 +19,26 @@ export function quoteProgram(executable, dialect) {
 
 /**
  * Prologue for `language: python` and `language: node`, shaped for the host
- * shell dialect. The pipe exits with the interpreter's status (last command),
- * so a script failure is a normal non-zero exit and a missing interpreter is
- * an explicit exit 126/127 with stderr. The prologue never writes a script
- * file.
+ * shell dialect. A missing interpreter exits 127 with a marker on stderr. A
+ * pwsh prologue embeds the script as a single-quoted string and pipes it into
+ * the interpreter, then exits with the interpreter's status; a bash prologue
+ * pipes the stdin body directly (its status is the pipeline status).
  * @param {'python' | 'node'} language script language.
  * @param {string | undefined} [dialect] host shell dialect (`bash` | `pwsh`).
  * @param {string} [target] interpreter path or name (defaults to the language name).
+ * @param {string} [script] script body; required for the pwsh dialect.
  * @returns {string} the shell prologue.
  */
-export function scriptPrologue(language, dialect, target) {
+export function scriptPrologue(language, dialect, target, script = '') {
   const name = language === 'node' ? 'node' : 'python';
   const program = target ?? name;
   const quoted = quoteProgram(program, dialect);
   if (dialect === 'pwsh') {
-    // `pwsh -Command` does not forward its stdin pipe to a native child, so
-    // read the script body in PowerShell and pipe it into the interpreter.
+    // `pwsh -Command` does not forward its stdin pipe to a native child, and
+    // PowerShell does not propagate the native exit code; embed, pipe, exit.
     const probe = `if (-not (Get-Command -Name ${quoted} -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('DSH_TERM_RUNTIME_MISSING: ${name} runtime not found'); exit 127 }`;
-    const run = `$input | Out-String | & ${quoted} -`;
+    const body = script.replaceAll("'", "''");
+    const run = `$__dsh_script = @'\n${body}\n'@; $__dsh_script | & ${quoted} -; exit $LASTEXITCODE`;
     return [probe, run].join('; ');
   }
   const probe = `if ! command -v -- ${quoted} >/dev/null 2>&1; then echo "DSH_TERM_RUNTIME_MISSING: ${name} runtime not found" >&2; exit 127; fi`;

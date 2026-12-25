@@ -373,6 +373,26 @@ test('term_run script languages send the script on stdin with a dialect prologue
   assert.equal(shell.calls[1].command.includes('print(1 + 1)'), false);
 });
 
+test('term_run pwsh scripts embed the body in the command and exit with the interpreter status', async () => {
+  const shell = makeShell((spec) => hostResult({ stdout: { text: '2\n', truncated: false } }), { dialect: 'pwsh' });
+  const ctx = makeCtx({ shell });
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  const result = await tool.execute({ description, language: 'node', script: "console.log('it''s')" }, makeExec(undefined));
+  assert.equal(result.ok, true);
+  assert.equal(result.language, 'node');
+  // probe + run: the pwsh run has no stdin body because pwsh cannot forward it.
+  assert.equal(shell.calls[1].stdin, undefined);
+  assert.match(shell.calls[1].command, /^if \(-not \(Get-Command -Name 'node' -ErrorAction SilentlyContinue\)\).*exit 127 \}; \$__dsh_script = @'\nconsole\.log\(''it''''s''\)\n'@; \$__dsh_script \| & 'node' -; exit \$LASTEXITCODE$/);
+});
+
+test('term_run pwsh shell commands propagate the native exit status', async () => {
+  const shell = makeShell(hostResult({ exitCode: 3 }), { dialect: 'pwsh' });
+  const ctx = makeCtx({ shell });
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  await tool.execute({ description, command: 'node -e "process.exit(3)"' }, makeExec(undefined));
+  assert.equal(shell.calls[0].command, 'node -e "process.exit(3)"\n; exit $LASTEXITCODE');
+});
+
 test('term_run reports SCRIPT_RUNTIME_UNAVAILABLE when the interpreter probe fails', async () => {
   const shell = makeShell(hostResult({ exitCode: 127, stderr: { text: 'python: not found\n', truncated: false } }));
   const ctx = makeCtx({ shell });
@@ -386,10 +406,13 @@ test('term_run reports SCRIPT_RUNTIME_UNAVAILABLE when the interpreter probe fai
 test('script prologues and probes are dialect specific', () => {
   assert.equal(quoteProgram("C:\\Program Files\\it's\\node.exe", 'pwsh'), "'C:\\Program Files\\it''s\\node.exe'");
   assert.equal(quoteProgram("/it's/node", 'bash'), "'/it'\\''s/node'");
-  assert.match(scriptPrologue('python', 'pwsh', 'python'), /^if \(-not \(Get-Command -Name 'python' -ErrorAction SilentlyContinue\)\) \{.*exit 127 \}; \$input \| Out-String \| & 'python' -$/);
+  assert.equal(
+    scriptPrologue('python', 'pwsh', 'python', 'print(1)'),
+    "if (-not (Get-Command -Name 'python' -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('DSH_TERM_RUNTIME_MISSING: python runtime not found'); exit 127 }; $__dsh_script = @'\nprint(1)\n'@; $__dsh_script | & 'python' -; exit $LASTEXITCODE",
+  );
   assert.match(scriptPrologue('node', 'bash', 'node'), /^if ! command -v -- 'node' >\/dev\/null 2>&1; then echo "DSH_TERM_RUNTIME_MISSING: node runtime not found" >&2; exit 127; fi\ncat \| 'node' -$/);
-  assert.match(probeCommand('python', 'pwsh'), /& \$p --version$/);
-  assert.match(probeCommand('python', 'bash'), /command -v -- 'python' >\/dev\/null 2>&1 \|\| exit 127; 'python' --version$/);
+  assert.equal(probeCommand('python', 'pwsh'), "& 'python' --version; exit $LASTEXITCODE");
+  assert.equal(probeCommand('python', 'bash'), "command -v -- 'python' >/dev/null 2>&1 || exit 127; 'python' --version");
   assert.equal(executableFor({ pythonPath: 'p', nodePath: 'n' }, 'python'), 'p');
   assert.equal(executableFor({ nodePath: 'n' }, 'node'), 'n');
   assert.equal(executableFor({}, 'python'), 'python');
@@ -437,7 +460,7 @@ test('term_run run_in_background without a job registry is a TOOL_CONTEXT_UNAVAI
   );
 });
 
-test('term_run promotes a timed-out attached job and pages its delta', async () => {
+test('term_run degrades promotion to a timeout kill when the registry cannot detach', async () => {
   const shell = makeShell(() => hostResult());
   const jobs = makeJobs({ waitSettles: false, delayWaitMs: 20 });
   jobs.detach = undefined;
@@ -454,8 +477,8 @@ test('term_run promotes a timed-out attached job and pages its delta', async () 
   assert.equal(result.timed_out, true);
   assert.equal(result.killed, true);
   assert.equal(result.ok, false);
-  assert.equal(result.signal, 'SIGKILL');
-  assert.equal(result.stdout.bytes, 0);
+  assert.equal(result.note, 'timed out');
+  assert.notEqual(result.note, 'timed out before the process started');
   assert.deepEqual(jobs.calls.wait.map((c) => c.timeoutMs), [10, 1000]);
   assert.deepEqual(jobs.calls.kill, ['term_run-1']);
   const read = jobs.read('term_run-1');

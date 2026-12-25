@@ -361,16 +361,20 @@ async function runTerm(ctx, config, pages, args, exec) {
   const maxBytes = args.max_bytes ?? config.pageSizeBytes;
   if (timeoutMs <= 0) throw new ToolArgsError([`$.timeout: must be a positive number, got ${JSON.stringify(args.timeout)}`]);
   const sessionCwd = await ensureSessionCwd(ctx, exec);
-  const prologue = language === 'shell' ? undefined : scriptPrologue(language, shell.program?.dialect, executableFor(config, language));
+  const shellDialect = shell.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash');
+  const prologue = language === 'shell'
+    ? undefined
+    : scriptPrologue(language, shellDialect, executableFor(config, language), args.script ?? '');
   if (language !== 'shell') await assertScriptRuntime(ctx, config, language);
   const request = await buildShellRequest(ctx, {
     ...args,
+    dialect: shellDialect,
     timeoutMs,
     onTimeout: args.on_timeout ?? 'promote',
   }, exec, sessionCwd, prologue);
-  const shellDialect = shell.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash');
   const started = Date.now();
-  const jobs = ctx.get('jobs');  const resolvedWorkdir = (spec) => spec.workdir ?? resolveWorkdir(args.workdir, sessionCwd) ?? process.cwd();
+  const jobs = ctx.get('jobs');
+  const resolvedWorkdir = (spec) => spec.workdir ?? resolveWorkdir(args.workdir, sessionCwd) ?? process.cwd();
   // Background start: no foreground wait; the job owns the run.
   if (args.run_in_background === true) {
     if (jobs === undefined) {
@@ -479,7 +483,19 @@ async function runTerm(ctx, config, pages, args, exec) {
       if (result === undefined) throw new HarnessError('the run settled without a result', 'TOOL_CONTEXT_UNAVAILABLE');
       const summary = summarizeResult(result);
       const duration = Date.now() - started;
-      return finalizeForeground({ summary, duration, shellDialect, language, cwd: resolvedWorkdir(spec), timeoutMs, maxBytes, pages, stopped: handle.stopped(), outcome });
+      return finalizeForeground({
+        summary,
+        duration,
+        shellDialect,
+        language,
+        cwd: resolvedWorkdir(spec),
+        timeoutMs,
+        maxBytes,
+        pages,
+        stopped: waited.kind === 'killed-on-timeout' ? 'timed out' : handle.stopped(),
+        degradedTimeout: waited.kind === 'killed-on-timeout',
+        outcome,
+      });
     }
   }
   // Plain foreground execution (no job registry, kill policy, or no controller).
@@ -534,7 +550,7 @@ async function runPlain(shell, request, exec, shellDialect, language, timeoutMs,
  * @param {object} input assembled pieces.
  * @returns {object} canonical foreground TermRunResult.
  */
-function finalizeForeground({ summary, duration, shellDialect, language, cwd, timeoutMs, maxBytes, pages, stopped, outcome }) {
+function finalizeForeground({ summary, duration, shellDialect, language, cwd, timeoutMs, maxBytes, pages, stopped, degradedTimeout = false, outcome }) {
   const result = {
     ...summary,
     kind: 'foreground',
@@ -544,7 +560,7 @@ function finalizeForeground({ summary, duration, shellDialect, language, cwd, ti
     cwd,
     timeout_ms: timeoutMs,
   };
-  result.timed_out = timeoutMs > 0 && result.timed_out === true;
+  result.timed_out = timeoutMs > 0 && (result.timed_out === true || degradedTimeout === true);
   if (stopped !== undefined && stopped !== 'tool call aborted') {
     result.killed = true;
     result.note = stopped;

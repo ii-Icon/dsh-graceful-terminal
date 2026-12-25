@@ -95,7 +95,7 @@ export function startAttachedJob(ctx, { jobs, kind, spec, exec, label, pumpInter
     /**
      * Wait for the attached job up to the foreground budget.
      * @param {number} timeoutMs foreground wait budget.
-     * @returns {Promise<{ kind: 'settled' } | { kind: 'promoted' } | { kind: 'preparation-timeout' } | { kind: 'aborted', error: unknown }>} wait result.
+     * @returns {Promise<{ kind: 'settled' } | { kind: 'promoted' } | { kind: 'preparation-timeout' } | { kind: 'killed-on-timeout' } | { kind: 'aborted', error: unknown }>} wait result.
      */
     async wait(timeoutMs) {
       let view;
@@ -115,11 +115,11 @@ export function startAttachedJob(ctx, { jobs, kind, spec, exec, label, pumpInter
         this.stop('timed out during preparation');
         return { kind: 'preparation-timeout' };
       }
-      // 0.2.2 JobRegistry has no detach(); a job left attached here would lose to its
-      // own timeout, so promotion without detach degrades to cancelling the job.
+      // 0.2.2 JobRegistry has no detach(); a job left attached here cannot be
+      // promoted, so the timeout degrades to cancelling the job.
       if (typeof jobs.detach !== 'function') {
         await this.stop('timed out');
-        return { kind: 'preparation-timeout' };
+        return { kind: 'killed-on-timeout' };
       }
       return { kind: 'promoted' };
     },

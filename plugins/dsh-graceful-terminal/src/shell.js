@@ -20,6 +20,7 @@ import { byteLength } from './utf8.js';
  * @property {'promote' | 'kill'} onTimeout expiry behavior.
  * @property {number | undefined} maxBytes page size for the first chunk.
  * @property {string | undefined} stdin optional stdin for shell commands.
+ * @property {string | undefined} dialect host shell dialect (`bash` | `pwsh`).
  */
 
 /**
@@ -44,13 +45,30 @@ export async function buildShellRequest(ctx, request, exec, cwd, prologue) {
   if (sandboxPolicy !== undefined) base.sandboxPolicy = sandboxPolicy;
   if (request.language === 'shell') {
     if (request.stdin !== undefined) base.stdin = request.stdin;
-    return { command: request.command, ...base };
+    // pwsh -Command does not exit with the last native command's status, so
+    // make that status the command's own exit code.
+    return { command: wrapCommand(request.command, request.dialect), ...base };
   }
   return {
     command: prologue ?? '',
-    stdin: request.script,
+    // The bash prologue pipes the stdin body; pwsh embeds the body in the
+    // command because pwsh -Command does not forward stdin to native children.
+    ...(request.dialect === 'pwsh' ? {} : { stdin: request.script }),
     ...base,
   };
+}
+
+/**
+ * Append the PowerShell exit-status propagation to a shell command. A bash
+ * command's status is already the command's own status, so it is returned
+ * unchanged.
+ * @param {string} command the model command.
+ * @param {string | undefined} dialect host shell dialect (`bash` | `pwsh`).
+ * @returns {string} the command handed to the executor.
+ */
+export function wrapCommand(command, dialect) {
+  if (dialect !== 'pwsh') return command;
+  return `${command}\n; exit $LASTEXITCODE`;
 }
 
 /**

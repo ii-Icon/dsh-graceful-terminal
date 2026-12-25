@@ -36,12 +36,9 @@ export function executableFor(config, language) {
 export function probeCommand(executable, dialect) {
   const quoted = quoteProgram(executable, dialect);
   if (dialect === 'pwsh') {
-    return [
-      `$p = ${quoted};`,
-      '$f = Get-Command -Name $p -ErrorAction SilentlyContinue;',
-      'if (-not $f) { exit 127 };',
-      '& $p --version',
-    ].join(' ');
+    // PowerShell does not propagate a native command's status on its own, so
+    // the probe exits with the interpreter's own $LASTEXITCODE.
+    return `& ${quoted} --version; exit $LASTEXITCODE`;
   }
   return `command -v -- ${quoted} >/dev/null 2>&1 || exit 127; ${quoted} --version`;
 }
@@ -61,7 +58,7 @@ export async function assertScriptRuntime(ctx, config, language) {
     throw new ToolContextUnavailableError('script runs require the shell executor service (load @deepseek-ai/dsh-shell in this composition)');
   }
   const executable = executableFor(config, language);
-  const dialect = shell.program?.dialect;
+  const dialect = shell.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash');
   const program = language === 'node' ? 'node' : 'python';
   let exitCode = null;
   let stderr = '';

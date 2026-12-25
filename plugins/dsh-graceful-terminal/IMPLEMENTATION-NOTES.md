@@ -77,7 +77,8 @@ plugins/dsh-graceful-terminal/
 
 - **无宿主包 import**：错误类由插件自带（`HarnessError` 同名同 `code` 字段；`ToolArgsError` 带 `violations`；`ToolAbortedError` `name='AbortError'`）；`Config` 用 Standard Schema v1 而非 `@deepseek-ai/schemastery`，因为宿主的 schemastery 是 Cordis 内部依赖，第三方 profile 插件不应依赖其解析。
 - **不提供结果 `CURSOR_EXPIRED` 错误码**：规格 §3.5 只有 `CURSOR_UNKNOWN`；驱逐与 clear 后统一返回 `CURSOR_UNKNOWN`。
-- **`on_timeout` 默认 `promote`** 仅当 `ctx.jobs` 存在、能为该 Agent 启动 attached job、且 `jobs.detach` 存在时生效。0.2.2 的 `JobRegistry` 没有 `detach()`，此时 promotion 分支不可达：超时后调用 `jobs.kill` 停掉任务，返回 `kind: "foreground"`、`timed_out: true`、`killed: true`、`signal: "SIGKILL"`；无 job registry 时同样回退为普通前景等待（`onExpiry: 'none'`，由执行器超时）。`on_timeout: 'kill'` 时 `onExpiry: 'kill'`。
+- **`on_timeout` 默认 `promote`** 仅当 `ctx.jobs` 存在、能为该 Agent 启动 attached job、且 `jobs.detach` 存在时生效。0.2.2 的 `JobRegistry` 没有 `detach()`，此时 promotion 分支不可达：超时后调用 `jobs.kill` 停掉任务，返回 `kind: "foreground"`、`timed_out: true`、`killed: true`、`note: "timed out"`；无 job registry 时同样回退为普通前景等待（`onExpiry: 'none'`，由执行器超时）。`on_timeout: 'kill'` 时 `onExpiry: 'kill'`。
+- **宿主方言修正**：`pwsh` 不向外传播原生命令退出码，`shell` 语言命令追加 `\n; exit $LASTEXITCODE`（`shell.js` 的 `wrapCommand`）；pwsh 的脚本语言不能把正文经 stdin 传给原生子进程，故 prologue 把脚本嵌入单引号 here-string（`$__dsh_script = @'…'@`）后管道给解释器并 `exit $LASTEXITCODE`，此时请求不带 `stdin`；bash/sh 仍把正文放在 `stdin`（`cat | '<prog>' -`）。探针命令：pwsh `& '<prog>' --version; exit $LASTEXITCODE`，bash `command -v -- '<prog>' >/dev/null 2>&1 || exit 127; '<prog>' --version`。
 - **`run_in_background`** 需要 `ctx.jobs` 且能为该 Agent 启动 job（缺或 `JOB_CONTROLLER_UNAVAILABLE` 等→`TOOL_CONTEXT_UNAVAILABLE`）；后台结果 `ok:false`、`exit_code:null`。
 - **脚本解释器**：`pythonPath`/`nodePath` 配置优先；`node` 未配置时回退 `process.env.DSH_NODE_EXECUTABLE`（仅当以 `node` 或 `node.exe` 结尾），否则 `node`；`python` 默认 `python`。脚本执行前先以 `--version` 探针校验解释器，失败→`SCRIPT_RUNTIME_UNAVAILABLE`（不回退 shell）。prologue 按宿主方言生成（pwsh 用 `Get-Command` + `$input | Out-String | &`，bash 用 `command -v` + `cat |`）。
 - **`term_state`**：`shell` 取 `ctx.shell.program?.dialect ?? ctx.shell.sandboxMode ?? null`；`workingDirectory.ensure` 失败写入 `notes` 而不让工具失败；`env.dsh` 优先 `shellEnv.list()`（仅插件贡献），再补 `shellEnv.collect(exec)` 中未收录的 `DSH_*` 键，`collect` 不可用时回退默认内置 6 个变量名；只输出名字。
@@ -87,7 +88,17 @@ plugins/dsh-graceful-terminal/
 ## 8. 真实宿主验证记录（Desktop 0.2.2-rc.5）
 
 - 安装方式：`plugin_manager` `install_bundle`（target 插件目录绝对路径）；按返回的 `application`/`warnings` 确认，必要时重启后在新会话验证。
-- 安装后新会话验证项与结果见提交说明（待填：默认工具列表无 `bash`/`pwsh`；`term_run` 成功/失败/截断分页/超时 promote/`job_output` 读后台输出/取消；`term_run(language:"python", script)` 不新增文件；`term_state` 输出变量名；`disableHostTools: []` 恢复 `bash`）。
+- 安装后新会话验证项与结果（Desktop 0.2.2-rc.5，pwsh 7.7 宿主，profile `desktop`）：
+  - 默认工具列表无 `bash`/`pwsh`，出现 `term_run`/`term_output`/`term_state`（`tools/change` 回调 + `agent.ctx.tools.restrict({deny:[name]})` 逐名生效）。
+  - `term_run` 前景成功：`node -e "console.log('foreground ok')"` → `ok:true exit_code:0`，首行 `pwsh · cwd … · timeout 120000ms`。
+  - 非零退出：`node -e "process.exit(3)"` → `failed exit code 3`（pwsh `exit $LASTEXITCODE` 修正后）。
+  - `python` 脚本：`term_run(language:"python", script:"import sys\nprint('python', sys.version_info[0], sys.version_info[1])\nprint('standard input script works')\nsys.exit(0)")` → 输出 `python 3 8` 与 `standard input script works`，`exit code 0`；探针 `python --version` 通过（宿主 PATH 上为 Python 3.8.0）。窗口结束后未在插件目录新增 `.py` 文件（插件本身不写脚本文件；工作区 89 个 `.py` 为已有资料）。
+  - 脚本失败：Python `sys.exit(7)` → `failed exit code 7`，stdout 与 stderr 分块呈现。
+  - 截断分页：`term_run(command:"node -e \"process.stdout.write('x'.repeat(50))\"", max_bytes:16)` → 第一页 `xxxxxxxxxxxxxxxx` + `[stdout truncated: 16 bytes shown so far; call term_output with cursor "c5-ejvrqb" for more]`；两次 `term_output(cursor, max_bytes)` 依次得到后续 16 字节与剩余 18 字节 `[end of output; …]`；未知游标返回 `CURSOR_UNKNOWN`。
+  - 超时：`timeout:1000` 的 `python -c "import time; time.sleep(10)"` → `failed`、`exit code 1`/`timed out after 1000ms`、`killed by on_timeout`、`timed out`（0.2.2 无 `jobs.detach`，promote 降级为 kill；`timed out before the process started` 修正为 `timed out`）。
+  - 后台：`run_in_background:true` → 立即返回 `background job term_run-…`，0.5s 后完成事件（`completed, exit code: 0`）并输出 `background done`；`job_output` 读取到 `status: completed, exit code: 0`；`term_state` 列出 job（`term_run-10cdc1d822e94d6d [term_run] killed (timed out; timed out)`、`term_run-ade797669b73484c [term_run] completed (exit code: 0)`）。
+  - `term_state`：`shell: workspace-write`、`session cwd: D:\WorkSpace\DSHWorkSpace\DSH-PluginDevelop`、`DSH_* names: DSH_HOME, DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_PROFILE, DSH_PROFILE_DIR, DSH_SESSION_ID, DSH_SHELL, DSH_WEB_URL`、`session names: DSH_SESSION_ID`，只列名字。
+  - 未在本会话完成：`disableHostTools: []` 恢复 `bash` 的配置切换、真实会话中的沙箱拒绝/取消/`job_kill` 路径（已有单元测试覆盖，未在 Desktop 中实测）；HMR 卸载恢复已有单元测试（disposer 调用与注销）。
 
 ## 9. 风险与待定
 
