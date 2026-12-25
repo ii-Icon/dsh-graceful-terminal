@@ -105,6 +105,7 @@ plugins/dsh-graceful-terminal/
   - `term_state`：`shell: workspace-write`、`session cwd: D:\WorkSpace\DSHWorkSpace\DSH-PluginDevelop`、`DSH_* names: DSH_HOME, DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_PROFILE, DSH_PROFILE_DIR, DSH_SESSION_ID, DSH_SHELL, DSH_WEB_URL`、`session names: DSH_SESSION_ID`，只列名字。
   - 未在本会话完成：`disableHostTools: []` 恢复 `bash` 的配置切换、真实会话中的沙箱拒绝/取消路径（已有单元测试覆盖，未在 Desktop 中实测）；HMR 卸载恢复已有单元测试（disposer 调用与注销）。`job_kill` 对 promoted job 的模型侧调用未实测：本会话工具表没有宿主 `job_kill`/`job_output`/`job_list`，之前用 `Stop-Process` 清理残留 `node.exe` 代替队列干预。
   - 升级路径：本轮加了 `sandbox_permissions`/`justification` 参数与同轮升级提示（见 §7），但当前会话的审批策略为 `never`，没有真实审批通道，未在真实会话中完成一次用户批准/拒绝流程；审批编排由 5 个 mock 单测覆盖（批准、拒绝、取消、不可用、非更宽模式、同模式免审批、缺 justification）。重新加载插件（`remove_bundle` → `install_bundle`）后 `term_run` 冒烟 `ok/exit 0`，59 个单测与宿主 schema 校验全部通过。
+  - Client 半（`client.js`）：已随插件重载（`remove_bundle` → `install_bundle` 成功、`warnings: []`）；Web GUI 需认证，无法用 HTTP 直接确认模块被浏览器加载，**真实浏览器渲染（终端卡片、明暗主题、窄屏）未目视验证**，仅由 `tests/client.test.js` 用假 React 校验模块协议、slot/locale 注册、字典键集合与终端卡片结构（62 个单测全部通过）。
 
 ## 9. 风险与待定
 
