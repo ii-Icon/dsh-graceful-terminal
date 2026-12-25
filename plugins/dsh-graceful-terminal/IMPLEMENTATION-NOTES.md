@@ -6,6 +6,7 @@
 - 构建方式：V1 拟使用 TypeScript + `tsdown` 打包 Host 半（`src/index.ts` → `lib/index.js` + `lib/types`），Client 半（`lib/client.js`）在 V2 需要时再加；构建配置模仿 `deepseek-harness/packages/client/tsdown.client.ts` 的 `clientBundle` 预设只用于 Client 半，Host 半用普通 tsdown/tsc。
 - `package.json` 中的 `main`/`exports` 指向 `./lib/index.js`；在 `pnpm run build` 产出前安装会被宿主拒绝（文件缺失），符合"Misconfiguration fails loud"。
 - 已按设计评审确定：工具名统一 `term_*`；`disableHostTools` 默认 `["bash", "pwsh"]`（默认隐藏宿主一次性工具）；`term_state` 列出环境变量名而不列出值；`term_run` 支持 `language: "python" | "node"` + `script` 免落盘执行。
+- 其余设计问题已按推荐定稿（见 [DESIGN.md](DESIGN.md) §3.11）：`term_session` 与宿主 `terminal_*` 默认共存（指引优先推荐 `term_session`）；分页游标仅会话内有效；`enablePersistent` 默认保持 `false`；`term_run` 不注册 `timeout-policy`，由执行器与 `on_timeout` 控制；V1 只支持 `script` 经 `stdin` 执行，不提供 `inputs`/`files` 参数。
 
 ## 2. 目录约定
 

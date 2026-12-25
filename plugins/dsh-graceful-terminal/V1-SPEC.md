@@ -30,7 +30,7 @@ export interface Config {
 }
 ```
 
-- `defaultTimeoutMs`：默认 `120000`（与 `bash-local`/`pwsh-local` 的 `timeoutMs` 默认值一致；以运行中 DSH 的配置目录为准核对）。仅在 `term_run.timeout` 缺省时作为请求值传给 `ctx.shell.resolve`。
+- `defaultTimeoutMs`：默认 `120000`（与 `bash-local`/`pwsh-local` 的 `timeoutMs` 默认值一致；以运行中 DSH 的配置目录为准核对）。仅在 `term_run.timeout` 缺省时作为请求值传给 `ctx.shell.resolve`。`term_run` 不注册 `timeout-policy`，超时由执行器与 `on_timeout` 控制。
 - `pageSizeBytes`：默认 `16384`，最小 256。
 - `guide`：默认 `true`。
 - `disableHostTools`：默认 `["bash", "pwsh"]`；每个元素只能是 `bash` 或 `pwsh`；在 `apply` 内用 `ctx.tools.restrict()` 隐藏，卸载自动失效。用户传 `[]` 即恢复"与宿主共存"。
@@ -52,7 +52,7 @@ export interface Config {
 | `max_bytes` | number | 否 | 本次结果中 stdout/stderr 各自的展示上限（不超过执行器输出上限） |
 | `stdin` | string | 否 | 仅 `language` 为 `"shell"` 时可用：小文本写入 stdin 后关闭；缺省不写。非 shell 时 `stdin` 被解释器占用，传入 `stdin` 属参数错误 |
 
-`description` 在 schema 中的顺序在 `command` 之前。参数校验以"恰好二选一"为准：`language: "shell"` 时必须给 `command` 且不能给 `script`；`language: "python"`/`"node"` 时必须给 `script` 且不能给 `command`。
+`description` 在 schema 中的顺序在 `command` 之前。参数校验以"恰好二选一"为准：`language: "shell"` 时必须给 `command` 且不能给 `script`；`language: "python"`/`"node"` 时必须给 `script` 且不能给 `command`。V1 不提供 `inputs`（内联数据）或 `files`（临时目录）参数：脚本正文经 `stdin` 执行，不落盘。
 
 ### 3.2 返回值（规范 JSON，`output.schema`）
 
@@ -256,6 +256,6 @@ A non-zero exit code is a result to interpret, not a tool error; check sandbox.d
 3. `ctx.systemPrompt.section()` 的注册形式；若不可用，回退为宿主允许的其他静态提示机制或不做指引（并在文档标注）。
 4. `ctx.tools.restrict()` 的准确签名与作用域（是否仅影响当前 Agent；默认隐藏 `bash`/`pwsh` 时同一调用能否同时隐藏多个名字）。
 5. `ctx.shellEnv` 的可选字段/读取方式（`list()` 是否在 0.2.2-rc.5 可用）；`dshEnv` 需要哪些键。
-6. 宿主是否对第三方工具应用 `timeout-policy`；`term_run` 是否需要暴露自身的工具级超时。
+6. 宿主是否对第三方工具应用 `timeout-policy`（仅核对，不影响 V1 决定：V1 不注册 `timeout-policy`，超时由执行器与 `on_timeout` 控制）。
 7. 运行中 DSH 是否存在 `ctx.workingDirectory.ensure(agent, signal)` 或 Session cwd 的等价公开接口，用于 `term_state.session_cwd`。
 8. 解释器解析：`ctx.shellEnv.list()` 中是否暴露随包 Python/Node 的路径（或 `load_workspace_dependencies` 同源的公开接口）；`process.execPath` 在执行器内是否是可见的 Node 路径。

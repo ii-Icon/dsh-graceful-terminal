@@ -12,7 +12,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 
 | 文件 | 内容 |
 |---|---|
-| [DESIGN.md](DESIGN.md) | 背景、DSH 终端现状与痛点分析、解决方案、能力分层、数据流、痛点映射、配置、风险、里程碑与开放问题 |
+| [DESIGN.md](DESIGN.md) | 背景、DSH 终端现状与痛点分析、解决方案、能力分层、数据流、痛点映射、配置、风险、里程碑与已决问题 |
 | [V1-SPEC.md](V1-SPEC.md) | V1 工具规格：`term_run`、`term_output`、`term_state`、指引 section、Config、测试清单、实现前待核对项 |
 | [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) | 目录约定、构建方式、安装约束、实现顺序、风险 |
 
@@ -35,7 +35,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - `term_state`：按 Agent 隔离的终端状态摘要（方言、cwd、活跃 job 与终端会话、已注入 `DSH_*` 变量名与最近一次快照的变量名，只列名不列值）。
 - 默认隐藏宿主一次性 `bash`/`pwsh`（`disableHostTools` 可配置，默认 `["bash", "pwsh"]`），模型只看到 `term_*` 一套入口；持久工具、`job_*`、`terminal_*` 不受影响。
 - 指引 section：告诉模型何时用 `term_run`/`term_output`/`term_state`，如何解读非零退出与沙箱拒绝，并明确"数据处理/解析/计算用 `term_run(language: "python", script)`，不要写一次性 `.py` 文件"。
-- V2 计划：`term_session` 统一封装 `terminal_*`，可选持久 shell 封装。
+- V2 计划：`term_session` 统一封装 `terminal_*`（与宿主 `terminal_*` 默认共存，指引优先推荐 `term_session`），可选持久 shell 封装（`enablePersistent` 默认关闭）。
 
 ## V1 暂定工具一览
 

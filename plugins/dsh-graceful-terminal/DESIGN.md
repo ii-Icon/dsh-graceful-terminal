@@ -217,7 +217,7 @@ GracefulTerminal 插件（Host 半）
 - 与 `terminal-panel` 的只读状态对齐；可选的终端状态面板（评估）；
 - 配置预设（保守/标准/全量）。
 
-### 3.11 已决问题与开放问题
+### 3.11 已决问题
 
 已决（按用户反馈定稿）：
 
@@ -225,10 +225,15 @@ GracefulTerminal 插件（Host 半）
 2. **可以默认隐藏宿主一次性 `bash`/`pwsh`**（`disableHostTools` 默认 `["bash", "pwsh"]`）。
 3. **`term_state` 可以显示变量名**：只显示变量名，不显示变量值；包括 `ctx.shellEnv.list()` 的 `DSH_*` 变量与持久 shell 已声明的变量名。
 
-仍开放：
+已决（按推荐定稿）：
 
-4. `term_session` 的 `action` 分派与宿主 6 个 `terminal_*` 共存时，是否需要让用户二选一隐藏？
-5. 分页游标是否需要跨进程重启保留？V1 定位为会话内有效，重启后需要重新执行命令。
-6. 是否要将 `enablePersistent` 默认打开（让模型可自选持久模式），还是保持关闭以降低风险？
-7. 是否需要为 `term_run` 注册到 `timeout-policy`（工具级超时）而不是使用执行器的 `BASH_TIMEOUT` 路径？两者语义不同，需要确认宿主对插件工具的支持方式。
-8. `term_run(language: "python" | "node", script)` 是否要支持 `inputs` 内联数据与 `files` 临时目录参数，还是 V1 只支持 `script` 经 stdin 执行？
+4. **`term_session` 与宿主 `terminal_*` 默认共存**，不隐藏宿主工具。
+   - 理由：`terminal_*` 是实验性 PTY 工具，可能被用户或其它插件直接调用；插件隐藏非自己注册的工具风险大，且 `ctx.tools.restrict()` 的隐藏范围需先核对。
+   - 指引区声明优先级："优先用 `term_session`；只有需要按键/TUI、多终端并行、或显式复用已有终端时才用宿主 `terminal_*`"。
+   - `term_state` 的 `notes` 列出两者共存。
+5. **分页游标只在当前会话内有效**，不跨进程重启保留。游标是内存视图缓存，重启后 `term_output` 返回 `CURSOR_UNKNOWN` 并提示重新执行命令；V1 不引入持久化游标（避免会话外状态与残留文件）。
+6. **`enablePersistent` 默认保持 `false`**。持久 shell 风险较高（前台交互进程会阻塞并最终重置 shell、环境漂移），M2 先以显式开关提供，等实际使用反馈后再评估默认值。
+7. **`term_run` 不注册 `timeout-policy`**。V1 由执行器超时与 `on_timeout` 控制；工具级 `timeout-policy` 的语义与执行器超时不同，且对第三方插件工具是否生效尚未核对（见 [V1-SPEC.md](V1-SPEC.md) §9），核对结果出来前不做第二个超时层。`timeout` 参数仍映射为请求的 `timeoutMs`，上限由 `ctx.shell.resolve` 裁剪。
+8. **V1 只支持 `script` 经 stdin 执行**，不提供 `inputs` 内联数据与 `files` 临时目录参数。
+   - 理由：大多数解析/计算任务可由脚本内嵌常量或经 `stdin` 完成；`files` 会重新引入"落盘临时文件"的问题，与 G8 冲突。
+   - 需要文件输入时模型可把数据写入工作区文件或经 `shell` 管道传入。
