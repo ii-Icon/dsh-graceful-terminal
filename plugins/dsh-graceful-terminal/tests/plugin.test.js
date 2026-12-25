@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { apply, Config, GUIDE_TEXT, inject, name } from '../src/index.js';
-import { CursorUnknownError, ScriptRuntimeUnavailableError, ToolArgsError, ToolContextUnavailableError } from '../src/errors.js';
+import { CursorUnknownError, HarnessError, ScriptRuntimeUnavailableError, ToolArgsError, ToolContextUnavailableError } from '../src/errors.js';
 import { PageStore } from '../src/pages.js';
 import { executableFor, probeCommand } from '../src/runtime.js';
 import { quoteProgram, scriptPrologue } from '../src/scripts.js';
@@ -82,6 +82,11 @@ function makeJobs(options = {}) {
       if (options.refuse === true) {
         const error = new Error('background jobs unavailable: no job controller serves this agent');
         error.code = 'JOB_CONTROLLER_UNAVAILABLE';
+        throw error;
+      }
+      if (options.limitReached === true) {
+        const error = new Error('background job limit reached for this owner (limit: 10); use job_kill to stop an unneeded job');
+        error.code = 'JOB_LIMIT_REACHED';
         throw error;
       }
       counter += 1;
@@ -536,6 +541,30 @@ test('term_run falls back to a plain foreground run when no job controller serve
   assert.equal(result.kind, 'foreground');
   assert.equal(result.ok, true);
   assert.equal(shell.calls[0].onExpiry, 'none');
+});
+
+test('term_run falls back to a killed foreground run when the job slot limit is reached', async () => {
+  const shell = makeShell(hostResult({ stdout: { text: 'plain\n', truncated: false } }));
+  const jobs = makeJobs({ limitReached: true });
+  const ctx = makeCtx({ shell, jobs });
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  const result = await tool.execute({ description, command: 'echo plain', timeout: 1000 }, makeExec({ id: 'session-1' }));
+  assert.equal(result.kind, 'foreground');
+  assert.equal(result.ok, true);
+  assert.equal(shell.calls[0].onExpiry, 'kill');
+  assert.match(result.note, /background job limit reached/);
+});
+
+test('term_run run_in_background reports JOB_LIMIT_REACHED when job slots are full', async () => {
+  const shell = makeShell(hostResult());
+  const jobs = makeJobs({ limitReached: true });
+  const ctx = makeCtx({ shell, jobs });
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  await assert.rejects(
+    () => tool.execute({ description, command: 'sleep 60', run_in_background: true }, makeExec({ id: 'session-1' })),
+    (error) => error instanceof HarnessError && error.code === 'JOB_LIMIT_REACHED',
+  );
+  assert.equal(shell.calls.length, 0);
 });
 
 test('term_run maps executor abort errors to ABORTED and plain errors stay errors', async () => {

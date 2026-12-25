@@ -389,6 +389,12 @@ async function runTerm(ctx, config, pages, args, exec) {
       label: labelFor(args),
       pumpIntervalMs: config.pumpIntervalMs,
     });
+    if (handle?.refusal === 'limit') {
+      throw new HarnessError(
+        'JOB_LIMIT_REACHED: background job limit reached for this agent; stop an unneeded job with job_kill or wait for one to finish, then retry',
+        'JOB_LIMIT_REACHED',
+      );
+    }
     if (handle === undefined) {
       // No job controller serves this agent, so there is no place for a
       // background job to run and report from.
@@ -423,7 +429,30 @@ async function runTerm(ctx, config, pages, args, exec) {
       label: labelFor(args),
       pumpIntervalMs: config.pumpIntervalMs,
     });
-    if (handle !== undefined) {
+    if (handle?.refusal !== undefined) {
+      if (handle.refusal === 'limit') {
+        // Job slots are full, so there is no place to promote to. Run the
+        // call as a plain foreground execution: a deadline still stops it.
+        const result = await runPlain(
+          shell,
+          request,
+          exec,
+          shellDialect,
+          language,
+          timeoutMs,
+          maxBytes,
+          pages,
+          started,
+          sessionCwd,
+          { ...args, on_timeout: 'kill' },
+        );
+        return {
+          ...result,
+          note: 'background job limit reached; ran without promotion and stopped at the deadline',
+        };
+      }
+      // No job controller serves this agent: fall through to the plain path.
+    } else {
       const waited = await handle.wait(timeoutMs);
       if (waited.kind === 'aborted') throw new ToolAbortedError(exec.signal.reason);
       if (waited.kind === 'promoted') {

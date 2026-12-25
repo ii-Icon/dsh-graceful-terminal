@@ -8,9 +8,25 @@
  */
 
 /**
+ * Classify a `jobs.start` refusal. Returns `'limit'` when the owner's
+ * concurrent job slots are full (the registry exists and a later call may
+ * succeed), `'unavailable'` when no controller serves the owner, and
+ * undefined for every other error, which must propagate.
+ * @param {unknown} error error thrown by `jobs.start`.
+ * @returns {'limit' | 'unavailable' | undefined} refusal class.
+ */
+export function jobStartRefusal(error) {
+  const code = /** @type {{ code?: unknown } | undefined} */ (error)?.code;
+  if (code === 'JOB_CONTROLLER_UNAVAILABLE' || code === 'JOB_OWNER_REGISTRY_UNAVAILABLE' || code === 'JOB_OWNER_NOT_LIVE') return 'unavailable';
+  if (code === 'JOB_LIMIT_REACHED') return 'limit';
+  return undefined;
+}
+
+/**
  * Register a `term_run` execution as an attached job on `jobs` and return the
  * handle that waits on it, promotes it at timeout, and stops or removes it.
- * Returns undefined when errors have code `JOB_CONTROLLER_UNAVAILABLE`, `JOB_OWNER_REGISTRY_UNAVAILABLE`, or `JOB_OWNER_NOT_LIVE`.
+ * Returns undefined with `refusal: 'unavailable'` when no controller serves the
+ * owner and `refusal: 'limit'` when the owner's concurrent job slots are full.
  * @param {object} ctx plugin context.
  * @param {object} options registration inputs.
  * @param {object} options.jobs host JobRegistry.
@@ -19,7 +35,7 @@
  * @param {object} options.exec tool execution context.
  * @param {string} options.label job label.
  * @param {number} options.pumpIntervalMs output pump interval.
- * @returns {object | undefined} attached job handle, or undefined when a controller cannot serve the owner.
+ * @returns {object | undefined} attached job handle, or undefined with `refusal` set on a handled refusal.
  */
 export function startAttachedJob(ctx, { jobs, kind, spec, exec, label, pumpIntervalMs }) {
   const shell = ctx.get('shell');
@@ -77,12 +93,9 @@ export function startAttachedJob(ctx, { jobs, kind, spec, exec, label, pumpInter
       },
     });
   } catch (error) {
-    if (
-      error?.code === 'JOB_CONTROLLER_UNAVAILABLE' ||
-      error?.code === 'JOB_OWNER_REGISTRY_UNAVAILABLE' ||
-      error?.code === 'JOB_OWNER_NOT_LIVE'
-    ) {
-      return undefined;
+    const refusal = jobStartRefusal(error);
+    if (refusal !== undefined) {
+      return /** @type {any} */ ({ refusal });
     }
     throw error;
   }

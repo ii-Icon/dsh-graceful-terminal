@@ -69,5 +69,6 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - 公开 API 以运行中 DSH 的 0.2.2-rc.5 为准；源码参考版本为 0.4.0-alpha.1。V1 未使用实验 API（`terminal_*`、`run_code`）。
 - 不修改宿主的沙箱、审批、`ctx.shell`/`ctx.terminals`/`ctx.jobs` 语义，也不接管用户手动终端。
 - 默认隐藏 `bash`/`pwsh` 通过 `agent.ctx.tools.restrict({ deny: [name] })` 逐名应用，只在工具存在时生效，`tools/change` 时重试；设 `disableHostTools: []` 恢复共存。
+- 后台 job 受宿主并发上限约束（同一 Agent 最多 10 个 `running`/`stopping` job）：占满后 `run_in_background` 以 `JOB_LIMIT_REACHED` 失败；默认 `on_timeout: "promote"` 的前景调用降级为 `on_timeout: "kill"` 的普通前景执行并在结果 note 中说明；`on_timeout: "kill"` 不注册 job、不受影响。
 - 脚本解释器默认取 PATH 上的 `python`/`node`（Windows 上 `python` 可能是旧版 PATH 项），可用 `pythonPath`/`nodePath` 指定；探针失败返回 `SCRIPT_RUNTIME_UNAVAILABLE`，不回退 shell。
 - 真实宿主验证（Desktop 0.2.2-rc.5）记录在 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8；未在真实会话中实测的项已在该节列出。
