@@ -223,8 +223,8 @@ test('apply registers three tools, the guide section and hides host shell tools 
   assert.deepEqual(ctx.state.sections.map((section) => section.name), ['graceful-terminal.guide']);
   assert.equal(ctx.state.sections[0].order, 1050);
   assert.equal(ctx.state.sections[0].text, GUIDE_TEXT);
-  assert.ok(GUIDE_TEXT.includes('language "python"'));
-  assert.ok(GUIDE_TEXT.includes('use job_output and job_kill with that job_id'));
+  assert.ok(GUIDE_TEXT.includes('pass script to term_run with language'));
+  assert.ok(GUIDE_TEXT.includes('follow it with job_output and job_kill'));
   // Agent created after load.
   for (const listener of ctx.state.on.get('agent/created') ?? []) listener({ agent });
   assert.deepEqual(restrictions, [{ deny: ['bash'] }, { deny: ['pwsh'] }]);

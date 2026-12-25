@@ -26,12 +26,12 @@ export { Config };
 
 /** Prompt guidance text, registered as one static section. */
 export const GUIDE_TEXT = [
-  'Prefer term_run for shell commands; it returns exit code, cwd, truncation, and sandbox facts as structured fields.',
-  'For data processing, parsing, or calculation, pass a script to term_run with language "python" (or "node") and the script field; do not write a one-off .py file and run it with bash.',
-  'When a term_run result reports a truncated stream, call term_output with its cursor to read the next page instead of re-running the command.',
-  'Call term_state when you need the session cwd, background jobs, terminal sessions, or DSH environment variable names.',
-  'Background job commands on timeout are promoted to a job id; use job_output and job_kill with that job_id to follow or stop them.',
-  'For interactive programs, REPLs, or terminal state that must survive across calls, use term_session (action open, send, read, signal, close, or list); prefer term_run for one-shot commands.',
+  'Prefer term_run for shell commands; results are structured (exit code, cwd, truncation, sandbox).',
+  'For one-off python/node scripts, pass script to term_run with language; do not write a .py file.',
+  'A truncated term_run stream has a cursor; call term_output with it to read the next page.',
+  'Call term_state for session cwd, jobs, terminal sessions, or DSH environment variable names.',
+  'A timed-out run is promoted to a job id; follow it with job_output and job_kill.',
+  'For interactive programs, REPLs, or state that must survive across calls, use term_session.',
 ].join('\n');
 
 /** Prompt section placement: just after the host shell tool guidance. */

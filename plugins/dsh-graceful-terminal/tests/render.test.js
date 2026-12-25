@@ -184,7 +184,7 @@ test('every shipped JS module is ESM and imports no host package at runtime', ()
   const dir = new URL('../src/', import.meta.url);
   rails: for (const file of ['index.js', 'tools.js', 'sessions.js', 'shell.js', 'jobs.js', 'runtime.js', 'scripts.js', 'config.js', 'errors.js', 'pages.js', 'render.js', 'utf8.js']) {
     const source = readFileSync(new URL(file, dir), 'utf8');
-    const imports = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
+    const imports = [...source.matchAll(/^\s*import\s+(?:[\s\S]*?\sfrom\s+)?['"]([^'"]+)['"]/gm)].map((m) => m[1]);
     for (const specifier of imports) {
       assert.ok(specifier.startsWith('./'), `${file} imports ${specifier}`);
     }

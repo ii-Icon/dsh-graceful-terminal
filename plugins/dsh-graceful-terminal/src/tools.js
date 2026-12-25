@@ -265,45 +265,45 @@ const RUN_PARAMETERS = {
   properties: {
     description: {
       type: 'string',
-      description: 'Five to ten words in the imperative describing what this run does and why.',
+      description: 'Five to ten imperative words: what this run does and why.',
     },
     command: {
       type: 'string',
-      description: 'Shell command to run. Required for language "shell"; omit for script languages.',
+      description: 'Shell command to run (language "shell"); omit for script languages.',
     },
     language: {
       type: 'string',
       enum: LANGUAGES,
-      description: 'How to run the code: "shell" (default), or a "python" or "node" script passed inline in script.',
+      description: '"shell" (default), or "python"/"node" for an inline script.',
     },
     script: {
       type: 'string',
-      description: 'Script source for language "python" or "node". Sent to the interpreter on stdin; no file is written.',
+      description: 'Script source for language "python"/"node"; passed on stdin, no file written.',
     },
     workdir: {
       type: 'string',
-      description: 'Working directory relative to the session cwd, or an absolute path. Defaults to the session cwd.',
+      description: 'Working directory (relative to session cwd, or absolute). Defaults to session cwd.',
     },
     timeout: {
       type: 'number',
-      description: 'Timeout in milliseconds. Defaults to the plugin default and is capped by the executor.',
+      description: 'Timeout in milliseconds; capped by the executor.',
     },
     on_timeout: {
       type: 'string',
       enum: ['promote', 'kill'],
-      description: 'What to do at timeout: "promote" moves the run to a background job and returns its id (default); "kill" stops it.',
+      description: 'At timeout: "promote" (default) returns a background job id; "kill" stops the run.',
     },
     max_bytes: {
       type: 'integer',
-      description: 'Byte budget for the first stdout/stderr page. Defaults to the plugin page size.',
+      description: 'Byte budget for the first stdout/stderr page.',
     },
     stdin: {
       type: 'string',
-      description: 'Optional stdin for a shell command (not allowed for script languages).',
+      description: 'Optional stdin for a shell command; not allowed for scripts.',
     },
     run_in_background: {
       type: 'boolean',
-      description: 'Start the run as a background job and return its job id immediately.',
+      description: 'Start as a background job and return its job id immediately.',
     },
   },
 };
@@ -313,11 +313,11 @@ const ESCALATION_PARAMETERS = {
   sandbox_permissions: {
     type: 'string',
     enum: [...ESCALATION_TARGETS],
-    description: 'The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval.',
+    description: 'Narrowest wider sandbox mode for one retry of the exact denied command; the retry asks the user for approval.',
   },
   justification: {
     type: 'string',
-    description: 'Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access. Use the language of the user\'s current request.',
+    description: 'Required with sandbox_permissions: one sentence to the user explaining why the wider access is needed, in the user\'s language.',
   },
 };
 
@@ -349,7 +349,7 @@ export function createRunTool(options) {
   return {
     name: 'term_run',
     description:
-      'Run a shell command, or a python/node script passed inline. Returns a structured result: ok, exit code, signal, timeout and kill flags, duration, cwd, page-cursor stdout/stderr chunks, and sandbox denial facts. Prefer this over writing one-off script files.',
+      'Run a shell command or an inline python/node script. Returns structured ok, exit code, signal, timeout/kill flags, duration, cwd, paged stdout/stderr chunks, and sandbox denial facts.',
     parameters: runParameters(escalation.length > 0),
     output: {
       schema: RUN_RESULT_SCHEMA,
@@ -763,14 +763,14 @@ export function createOutputTool(options) {
   const { config, pages } = options;
   return {
     name: 'term_output',
-    description: 'Read the next page of a truncated term_run stdout or stderr stream by cursor. Cursors stay valid only within this session load.',
+    description: 'Read the next page of a truncated term_run stdout or stderr stream. Cursors are valid only within this session load.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['cursor'],
       properties: {
-        cursor: { type: 'string', description: 'Cursor returned in a truncated term_run chunk.' },
-        max_bytes: { type: 'integer', description: 'Byte budget for this page. Defaults to the plugin page size.' },
+        cursor: { type: 'string', description: 'Cursor from a truncated term_run chunk.' },
+        max_bytes: { type: 'integer', description: 'Byte budget for this page.' },
       },
     },
     output: {

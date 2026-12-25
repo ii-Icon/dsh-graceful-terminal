@@ -71,23 +71,23 @@ export const SESSION_PARAMETERS = {
     action: {
       type: 'string',
       enum: ACTIONS,
-      description: 'Terminal session action: "open", "send", "read", "signal", "close", or "list".',
+      description: '"open", "send", "read", "signal", "close", or "list".',
     },
     sessionId: {
       type: 'string',
-      description: 'Session id returned by "open" or "list". Required for "send", "read", "signal", and "close".',
+      description: 'Session id from "open"/"list"; required for "send", "read", "signal", "close".',
     },
     type: {
       type: 'string',
-      description: 'For "open": registered terminal backend type, usually "shell".',
+      description: 'For "open": backend type, usually "shell".',
     },
     name: {
       type: 'string',
-      description: 'For "open": optional owner-local display name such as "main" or "gdb".',
+      description: 'For "open": optional display name such as "main" or "gdb".',
     },
     cwd: {
       type: 'string',
-      description: 'For "open": initial working directory, relative to the session cwd when not absolute.',
+      description: 'For "open": working directory, relative to session cwd when not absolute.',
     },
     text: {
       type: 'string',
@@ -95,7 +95,7 @@ export const SESSION_PARAMETERS = {
     },
     submit: {
       type: 'boolean',
-      description: 'For "send": submit Enter after text (default true). Set false for control characters or incomplete REPL input.',
+      description: 'For "send": press Enter after text (default true); set false for control keys or partial REPL input.',
     },
     offset: {
       type: 'number',
@@ -103,12 +103,12 @@ export const SESSION_PARAMETERS = {
     },
     count: {
       type: 'number',
-      description: 'For "read": requested line count (default 500; backend caps apply).',
+      description: 'For "read": line count (default 500; backend caps apply).',
     },
     signal: {
       type: 'string',
       enum: SIGNALS,
-      description: 'For "signal": signal to deliver. Shell-targeted SIGKILL is rejected; use "close".',
+      description: 'For "signal": signal to deliver; SIGKILL on a shell is rejected, use "close".',
     },
   },
 };
@@ -293,7 +293,7 @@ export function createSessionTool(options) {
   return {
     name: 'term_session',
     description:
-      'Use one persistent terminal session across calls: action "open" starts a terminal, "send" writes input and waits for the next wait reason, "read" pages retained output, "signal" delivers a signal, "close" ends a session, and "list" shows owned sessions. Use it for interactive programs, REPLs, or state that must survive across tool calls; prefer term_run for one-shot commands.',
+      'One persistent terminal session across calls. action: "open" starts it, "send" writes input and waits, "read" pages output, "signal" sends a signal, "close" ends it, "list" lists sessions. Use for interactive programs or REPLs; use term_run for one-shot commands.',
     parameters: SESSION_PARAMETERS,
     output: {
       schema: SESSION_RESULT_SCHEMA,
