@@ -1,6 +1,6 @@
 # 更优雅的终端（Graceful Terminal）
 
-> 状态：设计阶段。目录骨架与设计文档已完成；`lib/` 代码实现待开始（见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md)）。
+> 状态：V1 已实现（`src/` → `lib/`，`node scripts/build.mjs` 构建；`node --test "tests/*.test.js"` 运行测试）。实现备注见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md)。
 
 DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命令行。
 
@@ -14,7 +14,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 |---|---|
 | [DESIGN.md](DESIGN.md) | 背景、DSH 终端现状与痛点分析、解决方案、能力分层、数据流、痛点映射、配置、风险、里程碑与已决问题 |
 | [V1-SPEC.md](V1-SPEC.md) | V1 工具规格：`term_run`、`term_output`、`term_state`、指引 section、Config、测试清单、实现前待核对项 |
-| [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) | 目录约定、构建方式、安装约束、实现顺序、风险 |
+| [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) | 当前状态、目录约定、构建方式、安装约束、与规格的差异、真实宿主验证记录、风险 |
 
 ## 快速了解
 
@@ -45,8 +45,8 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | `term_output` | 用 `cursor` 续读截断输出的一页 |
 | `term_state` | 返回当前 Agent 的 shell 方言、session cwd、后台 job、终端会话摘要，以及环境变量名清单（`env.dsh`/`env.session`） |
 
-## 已知限制（设计阶段）
+## 已知限制
 
-- 尚无 `lib/index.js` 产物，当前包还不能被安装运行；`package.json` 的 `main`/`exports` 已指向 `lib/index.js`。
-- 公开 API 以运行中 DSH 的 `dsh-doc` 参考为准；源码参考版本为 0.4.0-alpha.1，本机 Desktop 为 0.2.2-rc.5，实现前需核对 8 项接口（见 [V1-SPEC.md](V1-SPEC.md) §9）。
+- 安装前需先 `node scripts/build.mjs` 生成 `lib/`；运行期不依赖任何宿主 `@deepseek-ai/*` 包，错误类与 Config 校验自带（见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §7）。
+- 公开 API 以运行中 DSH 的 0.2.2-rc.5 为准；源码参考版本为 0.4.0-alpha.1。V1 未使用实验 API（`terminal_*`、`run_code`）。
 - 不修改宿主的沙箱、审批、`ctx.shell`/`ctx.terminals`/`ctx.jobs` 语义，也不接管用户手动终端。

@@ -2,9 +2,9 @@
 
 ## 1. 当前阶段与状态
 
-- 阶段：**设计**（目录骨架 + 设计文档 + V1 规格）。没有可运行的 `lib/` 产物。
-- 构建方式：V1 拟使用 TypeScript + `tsdown` 打包 Host 半（`src/index.ts` → `lib/index.js` + `lib/types`），Client 半（`lib/client.js`）在 V2 需要时再加；构建配置模仿 `deepseek-harness/packages/client/tsdown.client.ts` 的 `clientBundle` 预设只用于 Client 半，Host 半用普通 tsdown/tsc。
-- `package.json` 中的 `main`/`exports` 指向 `./lib/index.js`；在 `pnpm run build` 产出前安装会被宿主拒绝（文件缺失），符合"Misconfiguration fails loud"。
+- 阶段：**V1 已实现**（纯 ESM JavaScript，无构建依赖）。源码在 `src/`，构建产物在 `lib/`（由 `scripts/build.mjs` 从 `src/` 复制生成，已加入 `.gitignore`）。
+- 构建方式：`node scripts/build.mjs`（等价于 `npm run build`）把 `src/` 复制到 `lib/`；不依赖 TypeScript、tsdown 或任何 `@deepseek-ai/*` 宿主包。原因：本机 Desktop 0.2.2-rc.5 的 profile `node_modules` 里没有 `@deepseek-ai/dsh-*` 运行期包（只有第三方插件和 `cosmokit`/`schemastery` 等），第三方插件运行期 `import` 宿主包会模块解析失败。
+- 测试：`node --test "tests/*.test.js"`（`npm test`），45 个用例覆盖配置校验、参数校验、UTF-8 分页游标、渲染与展示、插件注册与默认隐藏、后台 job / promote / abort / 回退、脚本免落盘与解释器探针。另有 `scratch/hostvalidate/check.mjs` 用 0.2.2 宿主的 `assertSupportedJsonSchema` / `validateJsonSchemaValue` 校验三个工具的输出 schema 与实际输出（全部通过）。
 - 已按设计评审确定：工具名统一 `term_*`；`disableHostTools` 默认 `["bash", "pwsh"]`（默认隐藏宿主一次性工具）；`term_state` 列出环境变量名而不列出值；`term_run` 支持 `language: "python" | "node"` + `script` 免落盘执行。
 - 其余设计问题已按推荐定稿（见 [DESIGN.md](DESIGN.md) §3.11）：`term_session` 与宿主 `terminal_*` 默认共存（指引优先推荐 `term_session`）；分页游标仅会话内有效；`enablePersistent` 默认保持 `false`；`term_run` 不注册 `timeout-policy`，由执行器与 `on_timeout` 控制；V1 只支持 `script` 经 `stdin` 执行，不提供 `inputs`/`files` 参数。
 
@@ -12,8 +12,8 @@
 
 ```
 plugins/dsh-graceful-terminal/
-├─ package.json          # 插件清单（dsh.bundle.patch、engines、peer/dev 依赖）
-├─ cordis.patch.yml      # 一行 insert；禁用 load：见 §3
+├─ package.json          # 插件清单（dsh.bundle.patch、engines）
+├─ cordis.patch.yml      # 一行 insert
 ├─ locale/en.json        # 插件页元数据（英文）
 ├─ locale/zh.json        # 插件页元数据（中文）
 ├─ icon.svg              # 插件图标
@@ -21,15 +21,21 @@ plugins/dsh-graceful-terminal/
 ├─ docs/DETAIL.zh.md     # 中文详情（引用 preview.zh.svg）
 ├─ docs/preview.svg      # 英文预览图 640×360
 ├─ docs/preview.zh.svg   # 中文预览图 640×360
-├─ src/                  # 源码（待实现）
-│  ├─ index.ts           # apply：注册服务/工具/section；默认隐藏宿主 bash/pwsh
-│  ├─ config.ts          # Config Schema（含 disableHostTools 默认 ["bash","pwsh"]）
-│  ├─ state.ts           # 每 Agent 状态视图与游标
-│  ├─ tools/term-run.ts       # 含 language/script 分支（python - / node - 经 stdin）
-│  ├─ tools/term-output.ts
-│  ├─ tools/term-state.ts     # 含 env.dsh / env.session（仅变量名）
-│  └─ adapters/          # shell / script / jobs / terminals 适配
-├─ tests/                # 单元与 Loader 集成测试（待实现）
+├─ scripts/build.mjs     # src/ → lib/ 复制
+├─ src/
+│  ├─ index.js           # apply：注册工具 / 指引 section / 每 Agent 默认隐藏宿主工具
+│  ├─ config.js          # Config（Standard Schema v1）含 disableHostTools 默认 ["bash","pwsh"]
+│  ├─ errors.js          # HarnessError 及工具错误子类（稳定 code）
+│  ├─ utf8.js            # UTF-8 字节边界工具
+│  ├─ pages.js           # PageStore：按会话持有的分页游标
+│  ├─ render.js          # 渲染文本与展示（presentCall/presentResult/presentationMeta）
+│  ├─ shell.js           # 组装 ShellExecRequest、cwd/sandbox 解析、结果规整
+│  ├─ scripts.js         # 脚本 prologue 与解释器引用（bash / pwsh 方言）
+│  ├─ runtime.js         # python / node 解释器解析与 `--version` 探针
+│  ├─ jobs.js            # attached job 封装（start / wait / promote / stop）
+│  └─ tools.js           # term_run / term_output / term_state
+├─ lib/                  # 构建产物（git 忽略）
+├─ tests/                # node:test 单元测试
 ├─ DESIGN.md
 ├─ V1-SPEC.md
 ├─ IMPLEMENTATION-NOTES.md（本文件）
@@ -38,38 +44,56 @@ plugins/dsh-graceful-terminal/
 
 ## 3. 安装与运行约束
 
-- `cordis.patch.yml` 直接插入本包行（`id: graceful-terminal`, `name: dsh-graceful-terminal`）。首次安装前先完成构建；安装用 `plugin_manager` 的 `install_bundle`（target 为插件目录绝对路径），不要手写 profile 文件。
-- 宿主是 Desktop 0.2.2-rc.5（源码参考为 0.4.0-alpha.1）。实现时**只使用**运行中 DSH `dsh-doc` 参考列出的公开 API；`packages/experimental/tool-terminal` 一类的实验 API 不作为 V1 依赖。
-- `package.json` 的 peer 依赖暂列 `@deepseek-ai/cordis`；随实现需要的 `@deepseek-ai/schemastery`、`@deepseek-ai/dsh-tools` 等放 `dependencies`（发布时由 npm 安装）或 `peerDependencies` + `devDependencies`（与宿主共享实例；按根规范 §3 判断）。V1 实现前需核对每个包在 npm 上的可安装性。
-- `engines.dsh` 暂写 `>=0.2.2-rc.5`（对应本机 Desktop）；若宿主版本变化再调整。
+- 先 `node scripts/build.mjs` 生成 `lib/`，再用 `plugin_manager` 的 `install_bundle`（target 为插件目录绝对路径 `D:\WorkSpace\DSHWorkSpace\DSH-PluginDevelop\plugins\dsh-graceful-terminal`）安装；**不要**手写 profile 的 `package.json` 或 `cordis.patch.yml`。
+- 插件的 `cordis.patch.yml` 只插入一行：`id: graceful-terminal`、`name: dsh-graceful-terminal`；`package.json` 不声明任何运行期依赖或 peer 依赖。
+- 运行期不 `import` 任何 `@deepseek-ai/*` 宿主包；`Config` 用自带的 Standard Schema v1 对象（Cordis 4 的 `resolveConfig` 通过 `Config['~standard'].validate` 校验并替换配置），工具参数/输出用宿主 0.2.2 `assertSupportedJsonSchema` 接受的 JSON Schema 子集（object 级 `required` 数组、`const` 必须带 `type`）。
+- `engines.dsh` 写 `>=0.2.2-rc.5`（对应本机 Desktop）；插件只调用运行中宿主已核对的公开服务方法：`ctx.tools.register`、`ctx.get('tools').restrict`（经 `agent.ctx`，scoped）、`ctx.systemPrompt.section`、`ctx.get('shell')` 的 `resolve/execute`、`ctx.get('shellEnv').collect/list`、`ctx.get('workingDirectory').ensure`、`ctx.get('jobs')` 的 `start/wait/read/kill/remove/list`、`ctx.get('terminals').list`、`ctx.get('agents').list`、`agent/created`、`agent.ctx.effect`。
+- `ctx.tools.restrict` 在 0.2.2 中要求 scoped context：每个 Agent 创建时（或 apply 时已存在的 Agent）通过 `agent.ctx.tools.restrict({ deny: disableHostTools })` 隐藏宿主 `bash`/`pwsh`；插件自身注册在插件 ctx 的工具（`term_*`）对 Agent 可见、不被 deny 影响；`agent.ctx.effect` 与插件 effect 双方持有 disposer，任一释放即恢复。
+- 输出 schema 与展示元数据遵循宿主 0.2.2 的 `presentCall`/`presentResult` 卡片协议（`terminal` 卡片用于前景命令结果，`generic` 用于后台/promoted/错误）。
 
 ## 4. 依赖与工具
 
-- V1 计划使用：`@deepseek-ai/schemastery`（Config 校验）、TypeScript、`tsdown`（Host 打包）、`vitest`（测试，若新增测试需要）。这些都应放到 `devDependencies` 或 `dependencies`，**不要**把 `@deepseek-ai/dsh-*` 运行期核心包打进 bundle。
-- 构建产物 `lib/index.js` 必须为 ESM，`export const name/inject/apply/Config`，**不得**同时有 default export（根规范 §2）。
-- 不使用任何未在 `dsh-doc` 中列出的内部路径 import（例如 `@deepseek-ai/dsh-tools/src/...`）。
+- 运行期零第三方依赖（Node 内置 `node:util`、`node:path` 不使用；全部代码为普通 ESM）。
+- 构建：`scripts/build.mjs`（Node 内置 `fs`）；测试：`node --test`；不需要 `pnpm install`。
+- `lib/index.js` 为 ESM，具名导出 `name`/`inject`/`apply`/`Config`/`GUIDE_TEXT`，**没有** default export（根规范 §2）。
 
 ## 5. 样式 / Client 半
 
-- V1 **不含** `client.js`；因此 `dsh.client` 与 `./client` 导出在 V1 的 `package.json` 中先不声明。当 V2 加入终端状态面板时，按根规范 §8 补齐 `dsh.client`、`exports["./client"]`、`clientBundle` 预设构建、主题 token 与 locale 文案。
-- 预览图（`docs/preview.svg` / `preview.zh.svg`）只是插件页插图，不依赖 Client 运行时候选。
+- V1 **不含** `client.js`，`package.json` 中没有 `dsh.client` 与 `./client` 导出。V2 加终端状态面板时按规范 §8 补齐 `dsh.client`、`exports["./client"]`、`ModuleLoader` 注册、主题 token 与 locale 文案。
+- 预览图（`docs/preview.svg` / `preview.zh.svg`）是插件页插图，不依赖 Client 运行时候选。
 
-## 6. 第一次实现的具体顺序
+## 6. 实现的步骤与顺序
 
-1. 在运行中 DSH 里用 `dsh-doc` 核对 V1-SPEC §9 的 8 项公开接口（含 `ctx.tools.restrict()` 一次隐藏多个工具名、`ctx.shellEnv.list()` 与解释器路径解析）。
-2. `src/config.ts` + 测试（加载失败用例；`disableHostTools` 缺省为 `["bash","pwsh"]`）。
-3. `src/adapters/shell.ts`：封装 `ctx.shell.resolve/execute`，输出 `TermRunResult`（先不接 jobs promote，用 `'kill'` 验证主流程）；同文件接 `language: "python" | "node"` 分支（`<python> -` / `<node> -` 经 stdin 传 `script`）。
-4. `src/tools/term-run.ts`、`term-output.ts`、`term-state.ts`（`env.dsh` 来自 `ctx.shellEnv.list()`，仅 `key/description/contributor`）及 `apply`（默认 `disableHostTools` 隐藏宿主 `bash`/`pwsh`）。
-5. 接入 jobs promote（复用宿主 `tool-bash` 的做法）与 sandbox 拒绝事实解析。
-6. 指引 section（或按核对结果降级），文本包含“不要写一次性 .py 文件，改用 `term_run(language: "python", script)`”。
-7. 构建 → `plugin_manager` 安装 → 新会话真实任务验证（成功、非零退出、截断分页、超时 promote、沙箱拒绝、取消、python 脚本免落盘不新增文件、默认隐藏 `bash`/`pwsh` 与卸载恢复）。
+1. 核对 0.2.2 宿主公开接口（解包 `app.asar` 到 `scratch/dsh022-src/`，核对 `dsh-tool-bash`、`dsh-shell`、`dsh-tools`、`dsh-jobs`/`dsh-jobs-local`、`dsh-system-prompt`、`dsh-shell-env`、`dsh-working-directory`、`dsh-tool-jobs`）。
+2. `src/config.js` + 测试（加载失败用例；`disableHostTools` 缺省为 `["bash","pwsh"]`）。
+3. `src/shell.js`：封装 `ctx.shell.resolve/execute`，输出 `TermRunResult`；`language: "python" | "node"` 分支（`<python> -` / `<node> -` 经 stdin 传 `script`，方言化 prologue）。
+4. `src/tools.js`：`term_run`、`term_output`、`term_state` 与 `apply`（默认 `disableHostTools` 隐藏宿主 `bash`/`pwsh`）。
+5. 接入 jobs promote（attached job + 超时返回 `promoted`；0.2.2 `JobRegistry` 无 `detach()`，仅在存在时调用；无 controller 时回退普通前景）与 sandbox 事实。
+6. 指引 section（`graceful-terminal.guide`，order 1050），文本包含"不要写一次性 .py 文件，改用 `term_run(language: "python", script)`"。
+7. 构建 → 单元测试 → 宿主校验器 → `plugin_manager` 安装 → 新会话真实任务验证（成功、非零退出、截断分页、超时 promote、沙箱拒绝、取消、python 脚本免落盘不新增文件、默认隐藏 `bash`/`pwsh` 与卸载恢复）。
 8. 补 HMR 与配置测试。
 
-## 7. 风险与待定
+## 7. 实现与规格的差异（V1）
+
+- **无宿主包 import**：错误类由插件自带（`HarnessError` 同名同 `code` 字段；`ToolArgsError` 带 `violations`；`ToolAbortedError` `name='AbortError'`）；`Config` 用 Standard Schema v1 而非 `@deepseek-ai/schemastery`，因为宿主的 schemastery 是 Cordis 内部依赖，第三方 profile 插件不应依赖其解析。
+- **不提供结果 `CURSOR_EXPIRED` 错误码**：规格 §3.5 只有 `CURSOR_UNKNOWN`；驱逐与 clear 后统一返回 `CURSOR_UNKNOWN`。
+- **`on_timeout` 默认 `promote`** 仅当 `ctx.jobs` 存在且能为该 Agent 启动 attached job 时生效；无 job registry 或 controller 不可用时，"promote" 回退为普通前景等待（`onExpiry: 'none'`，由执行器超时），`on_timeout: 'kill'` 时 `onExpiry: 'kill'`。
+- **`run_in_background`** 需要 `ctx.jobs`（缺→`TOOL_CONTEXT_UNAVAILABLE`）；后台结果 `ok:false`、`exit_code:null`。
+- **脚本解释器**：`pythonPath`/`nodePath` 配置优先；`node` 未配置时回退 `process.env.DSH_NODE_EXECUTABLE`（仅当以 `node` 或 `node.exe` 结尾），否则 `node`；`python` 默认 `python`。脚本执行前先以 `--version` 探针校验解释器，失败→`SCRIPT_RUNTIME_UNAVAILABLE`（不回退 shell）。prologue 按宿主方言生成（pwsh 用 `Get-Command` + `$input | Out-String | &`，bash 用 `command -v` + `cat |`）。
+- **`term_state`**：`shell` 取 `ctx.shell.program?.dialect ?? ctx.shell.sandboxMode ?? null`；`workingDirectory.ensure` 失败写入 `notes` 而不让工具失败；`env.dsh` 优先 `shellEnv.list()`（仅插件贡献），再补 `shellEnv.collect(exec)` 中未收录的 `DSH_*` 键，`collect` 不可用时回退默认内置 6 个变量名；只输出名字。
+- **`term_run` 输出 `promoted`**：`timeout_ms` 为前景等待预算（`timeout` 被 `maxTimeoutMs` 裁剪），`duration_ms` 为实际已等待时间；`stdout` 是 `jobs.read(id)` 读到的最新增量文本；若 job 已把输出写入 spill，`spill_path` 取 `read.job.output.spillPaths[0]`。
+- **`presentationMeta`**：默认卡子的元数据按 SPEC §3.4 白名单输出（不含 `timeout_ms`、`stderr` 以外的统计；`job_id` 仅在 background/promoted 出现）。
+
+## 8. 真实宿主验证记录（Desktop 0.2.2-rc.5）
+
+- 安装方式：`plugin_manager` `install_bundle`（target 插件目录绝对路径）；按返回的 `application`/`warnings` 确认，必要时重启后在新会话验证。
+- 安装后新会话验证项与结果见提交说明（待填：默认工具列表无 `bash`/`pwsh`；`term_run` 成功/失败/截断分页/超时 promote/`job_output` 读后台输出/取消；`term_run(language:"python", script)` 不新增文件；`term_state` 输出变量名；`disableHostTools: []` 恢复 `bash`）。
+
+## 9. 风险与待定
 
 - **工具名与默认隐藏**：`term_run` 不如 `bash` 直观；默认隐藏宿主 `bash`/`pwsh` 后模型只看到 `term_run`，若模型不认可用 `disableHostTools: []` 恢复共存。首个真实任务中观察模型选择。
-- **promote 语义**：`on_timeout: 'promote'` 需要 `ctx.jobs` 的 attached/detach 能力；若 0.2.2-rc.5 未公开给第三方插件，V1 降级为 `'kill'` 并在 `notes`/文档标注，不阻塞发布。
-- **游标容量**：被截断输出可能很大；V1 只保存续读所需引用（spill 路径 + 偏移）而不是复制全文；若执行器不提供 spill 路径，则需在插件内按页缓存并设置总上限，超限丢弃并返回 `CURSOR_EXPIRED`。
-- **跨重启**：游标与会话内状态不跨进程重启保留；重启后 `term_output` 返回 `CURSOR_UNKNOWN` 并提示重新运行命令。
-- **脚本解释器**：`python`/`node` 可执行文件在目标机器可能不存在或不在 PATH；优先使用 `ctx.shellEnv`/`process.execPath` 暴露的随包路径，找不到时返回 `SCRIPT_RUNTIME_UNAVAILABLE` 并引导回退 `language: "shell"`。插件不内置解释器。
+- **promote 语义**：0.2.2 `JobRegistry` 无 `detach()`，promotion 后 attached 状态保持；真实会话需要确认 `job_output` 能读和 `job_kill` 能停。
+- **游标容量**：`PageStore` 按会话持有：默认最多保留 `max(8 MiB, pageSizeBytes × 8)` 字节与 64 个来源；超出按最旧驱逐，被驱逐的 cursor 返回 `CURSOR_UNKNOWN`；插件卸载/clear 后全部失效。
+- **跨重启**：游标不跨进程重启；重启后 `term_output` 返回 `CURSOR_UNKNOWN` 并提示重新运行命令。
+- **脚本解释器**：Windows 上默认 `python`/`node` 来自 PATH，可能不是随包运行时；未配置且探针失败时返回 `SCRIPT_RUNTIME_UNAVAILABLE`，用 `pythonPath`/`nodePath` 指定（例如 `D:\Tools\DeepSeekHarness\resources\runtime\primary-runtime\dependencies\python\python.exe`）。
 - **安全文本**：结果文本可能包含 ANSI 控制序列或敏感输出；`render` 按执行器原样返回文本，不做内容改写；不把输出写入插件外的地方。

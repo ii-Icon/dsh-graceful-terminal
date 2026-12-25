@@ -1,0 +1,157 @@
+/**
+ * Model-facing text and call/result cards for the terminal tools. Everything
+ * here is pure and deterministic so recorded calls replay to the same cards.
+ * @module dsh-graceful-terminal/render
+ */
+
+/**
+ * @param {object} result a canonical TermRunResult.
+ * @returns {string} the first line of a term_run result.
+ */
+export function runHeadline(result) {
+  const subject = result.language === 'shell' ? result.shell : `${result.language} script on ${result.shell}`;
+  return `${subject} · cwd ${result.cwd} · timeout ${result.timeout_ms}ms`;
+}
+
+/**
+ * @param {object} result a canonical TermRunResult.
+ * @returns {string[]} marker lines describing the outcome.
+ */
+export function outcomeLines(result) {
+  const lines = [];
+  if (result.kind === 'background') {
+    lines.push(`background job ${result.job_id}: ${result.note ?? 'running'}`);
+    return lines;
+  }
+  lines.push(result.ok ? 'ok' : 'failed');
+  if (result.exit_code !== null && result.exit_code !== undefined) lines.push(`exit code ${result.exit_code}`);
+  if (result.signal) lines.push(`signal ${result.signal}`);
+  if (result.timed_out) lines.push(`timed out after ${result.timeout_ms}ms`);
+  if (result.killed) lines.push('killed by on_timeout');
+  lines.push(`${result.duration_ms}ms`);
+  if (result.kind === 'promoted') {
+    lines.push(`still running; moved to background job ${result.job_id}`);
+  }
+  if (result.sandbox?.denied) lines.push(`sandbox: file access denied under ${result.sandbox.mode} mode`);
+  return lines;
+}
+
+/**
+ * @param {import('./utf8.js').OutputChunk | undefined} chunk stdout or stderr chunk.
+ * @param {string} label stream label.
+ * @returns {string[]} body lines for the stream.
+ */
+export function streamLines(chunk, label) {
+  if (chunk === undefined) return [];
+  const lines = [];
+  if (chunk.text.length > 0) lines.push(chunk.text.endsWith('\n') ? chunk.text.slice(0, -1) : chunk.text);
+  if (chunk.truncated) {
+    const spill = chunk.spill_path ? `; full output: ${chunk.spill_path}` : '';
+    const next = chunk.cursor ? `; call term_output with cursor "${chunk.cursor}" for more` : '';
+    const shown = chunk.cursor ? `${chunk.bytes} bytes shown so far` : 'page shown';
+    lines.push(`[${label} truncated: ${shown}${spill}${next}]`);
+  }
+  return lines;
+}
+
+/**
+ * Render a term_run result as model-facing text.
+ * @param {object} result canonical TermRunResult.
+ * @returns {string} the result text.
+ */
+export function renderRunResult(result) {
+  const lines = [runHeadline(result), ...outcomeLines(result)];
+  if (result.note && result.kind !== 'background') lines.push(result.note);
+  for (const line of streamLines(result.stdout, 'stdout')) lines.push(line);
+  if (result.stderr && result.stderr.bytes > 0) lines.push('[stderr]', ...streamLines(result.stderr, 'stderr'));
+  return lines.join('\n');
+}
+
+/**
+ * Render one term_output page as model-facing text.
+ * @param {{ text: string, bytes: number, cursor: string | null, done: boolean }} page the page.
+ * @returns {string} the page text.
+ */
+export function renderOutputPage(page) {
+  const lines = [];
+  if (page.text.length > 0) lines.push(page.text.endsWith('\n') ? page.text.slice(0, -1) : page.text);
+  lines.push(page.done ? `[end of output; ${page.bytes} bytes in this page]` : `[${page.bytes} bytes in this page; next cursor "${page.cursor}"]`);
+  return lines.join('\n');
+}
+
+/**
+ * Render term_state as model-facing text.
+ * @param {object} value a state snapshot.
+ * @returns {string} the snapshot text.
+ */
+export function renderState(value) {
+  const lines = [`shell: ${value.shell ?? '(none)'}`, `session cwd: ${value.session_cwd ?? '(none)'}`];
+  lines.push(`jobs: ${value.jobs.length === 0 ? '(none)' : ''}`);
+  for (const job of value.jobs) {
+    lines.push(`- ${job.job_id} [${job.kind}] ${job.status}${job.detail ? ` (${job.detail})` : ''}`);
+  }
+  lines.push(`terminals: ${value.terminals.length === 0 ? '(none)' : ''}`);
+  for (const terminal of value.terminals) {
+    lines.push(`- ${terminal.session_id} [${terminal.name ?? terminal.type}] ${terminal.status}${terminal.control ? ` (${terminal.control})` : ''}`);
+  }
+  const names = (list) => (list.length === 0 ? '(none)' : list.map((item) => (typeof item === 'string' ? item : item.name)).join(', '));
+  lines.push(`DSH_* names: ${names(value.env.dsh)}`);
+  lines.push(`session names: ${names(value.env.session)}`);
+  for (const note of value.notes) lines.push(note);
+  return lines.join('\n');
+}
+
+/**
+ * Card for a term_run call. Background runs take the generic card because
+ * the terminal card has no background variant; foreground runs use the
+ * terminal card with the command as its title.
+ * @param {object} args validated arguments.
+ * @returns {object} a terminal or generic call view.
+ */
+export function presentRunCall(args) {
+  const title = args.language && args.language !== 'shell' ? `${args.language} script` : (args.command ?? '');
+  const clipped = title.length > 200 ? `${title.slice(0, 197)}...` : title;
+  if (args.run_in_background === true) {
+    return { card: 'generic', title: clipped, kind: 'execute', rawInput: title };
+  }
+  return {
+    card: 'terminal',
+    title: clipped,
+    description: args.description,
+    ...(args.workdir !== undefined ? { cwd: args.workdir } : {}),
+  };
+}
+
+/**
+ * Card for a term_run result: the terminal card for foreground results,
+ * a generic fenced card for background, promoted, and error results.
+ * @param {object} args validated arguments.
+ * @param {{ content: Array<{ type: string, text?: string }>, value: object | undefined, isError: boolean }} result the tool result.
+ * @returns {object} a terminal or generic result view.
+ */
+export function presentRunResult(_args, result) {
+  if (result.isError) {
+    return { card: 'generic', content: [{ type: 'text', text: fenced(firstText(result)) }] };
+  }
+  const value = result.value;
+  if (value === undefined || value.kind === 'background' || value.kind === 'promoted') {
+    return { card: 'generic', content: [{ type: 'text', text: fenced(firstText(result)) }] };
+  }
+  return { card: 'terminal', output: firstText(result) };
+}
+
+/**
+ * @param {object} result tool result.
+ * @returns {string} single text block content or empty.
+ */
+function firstText(result) {
+  return result.content.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n');
+}
+
+/**
+ * @param {string} text text to fence.
+ * @returns {string} a console code fence (generic card renders Markdown).
+ */
+function fenced(text) {
+  return '```console\n' + text.trimEnd() + '\n```';
+}

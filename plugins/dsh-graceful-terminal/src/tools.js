@@ -1,0 +1,846 @@
+/**
+ * The three V1 tools: `term_run`, `term_output`, `term_state`. Each tool is a
+ * plain registry-ready definition (name, description, raw JSON Schema
+ * parameters, output schema/render, execute, and replay-safe presenters) so
+ * the plugin does not import host packages at runtime.
+ * @module dsh-graceful-terminal/tools
+ */
+
+import { CursorUnknownError, HarnessError, ScriptRuntimeUnavailableError, ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from './errors.js';
+import { jobDeltaText, startAttachedJob } from './jobs.js';
+import { PageStore } from './pages.js';
+import { presentRunCall, presentRunResult, renderOutputPage, renderRunResult, renderState } from './render.js';
+import { assertScriptRuntime, executableFor } from './runtime.js';
+import { scriptPrologue } from './scripts.js';
+import { buildShellRequest, ensureSessionCwd, mapAbort, resolveWorkdir, summarizeResult } from './shell.js';
+
+const LANGUAGES = ['shell', 'python', 'node'];
+
+/**
+ * @typedef {object} ToolOptions
+ * @property {object} config resolved plugin configuration.
+ * @property {PageStore} pages cursor page store owned by the plugin instance.
+ * @property {object} ctx plugin context (service reads stay optional via ctx.get).
+ */
+
+/**
+ * Validate one term_run argument object; mirrors the JSON Schema the model
+ * sees so hand-written arguments get the same path-qualified violations.
+ * @param {unknown} args raw model arguments.
+ * @returns {{ args?: object, violations: string[] }} parsed arguments or violations.
+ */
+export function validateRunArgs(args) {
+  /** @type {string[]} */
+  const violations = [];
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    return { violations: ['$: expected an object'] };
+  }
+  const record = /** @type {Record<string, unknown>} */ (args);
+  for (const key of Object.keys(record)) {
+    if (!RUN_ARG_KEYS.has(key)) violations.push(`$.${key}: unexpected property`);
+  }
+  checkString(record, 'description', violations, { required: true, minWords: 5, maxWords: 10 });
+  checkString(record, 'command', violations, {});
+  checkString(record, 'script', violations, {});
+  if (record.language !== undefined && !LANGUAGES.includes(record.language)) {
+    violations.push(`$.language: expected one of ${LANGUAGES.map((l) => JSON.stringify(l)).join(', ')}`);
+  }
+  const language = record.language ?? 'shell';
+  if (language === 'shell') {
+    if (record.command === undefined || record.command === '') violations.push('$.command: required when language is shell');
+    if (record.script !== undefined) violations.push('$.script: not allowed when language is shell');
+  } else {
+    if (record.script === undefined || record.script === '') violations.push('$.script: required when language is python or node');
+    if (record.command !== undefined) violations.push('$.command: not allowed when language is python or node');
+    if (record.stdin !== undefined) violations.push('$.stdin: only allowed when language is shell');
+  }
+  checkString(record, 'workdir', violations, {});
+  checkString(record, 'stdin', violations, {});
+  checkString(record, 'description', violations, {});
+  checkPositive(record, 'timeout', violations);
+  checkPositiveInteger(record, 'max_bytes', violations);
+  if (record.on_timeout !== undefined && record.on_timeout !== 'promote' && record.on_timeout !== 'kill') {
+    violations.push('$.on_timeout: expected "promote" or "kill"');
+  }
+  if (record.run_in_background !== undefined && typeof record.run_in_background !== 'boolean') {
+    violations.push('$.run_in_background: expected a boolean');
+  }
+  if (violations.length > 0) return { violations };
+  return {
+    violations: [],
+    args: {
+      description: record.description,
+      language,
+      command: record.command,
+      script: record.script,
+      workdir: record.workdir,
+      stdin: record.stdin,
+      timeout: record.timeout,
+      on_timeout: record.on_timeout,
+      max_bytes: record.max_bytes,
+      run_in_background: record.run_in_background === true,
+    },
+  };
+}
+
+const RUN_ARG_KEYS = new Set([
+  'description',
+  'command',
+  'language',
+  'script',
+  'workdir',
+  'timeout',
+  'on_timeout',
+  'max_bytes',
+  'stdin',
+  'run_in_background',
+]);
+
+/**
+ * @param {Record<string, unknown>} record arguments.
+ * @param {string} key field name.
+ * @param {string[]} violations sink.
+ * @param {{ required?: boolean, minWords?: number, maxWords?: number }} rules constraints.
+ */
+function checkString(record, key, violations, rules) {
+  const value = record[key];
+  if (value === undefined) {
+    if (rules.required === true) violations.push(`$.${key}: required`);
+    return;
+  }
+  if (typeof value !== 'string') {
+    violations.push(`$.${key}: expected a string`);
+    return;
+  }
+  if (rules.required === true && value.length === 0) violations.push(`$.${key}: must not be empty`);
+  if (rules.minWords !== undefined || rules.maxWords !== undefined) {
+    const words = value.trim().split(/\s+/).filter((word) => word.length > 0);
+    if (rules.minWords !== undefined && words.length < rules.minWords) {
+      violations.push(`$.${key}: expected ${rules.minWords}-${rules.maxWords} words, got ${words.length}`);
+    }
+    if (rules.maxWords !== undefined && words.length > rules.maxWords) {
+      violations.push(`$.${key}: expected ${rules.minWords}-${rules.maxWords} words, got ${words.length}`);
+    }
+  }
+}
+
+/**
+ * @param {Record<string, unknown>} record arguments.
+ * @param {string} key field name.
+ * @param {string[]} violations sink.
+ */
+function checkPositive(record, key, violations) {
+  const value = record[key];
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    violations.push(`$.${key}: expected a positive number, got ${JSON.stringify(value)}`);
+  }
+}
+
+/**
+ * @param {Record<string, unknown>} record arguments.
+ * @param {string} key field name.
+ * @param {string[]} violations sink.
+ */
+function checkPositiveInteger(record, key, violations) {
+  const value = record[key];
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    violations.push(`$.${key}: expected a positive integer, got ${JSON.stringify(value)}`);
+  }
+}
+
+/** Shared OutputChunk schema (raw JSON Schema: object-level `required` arrays). */
+const OUTPUT_CHUNK_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['text', 'bytes', 'truncated', 'cursor', 'spill_path'],
+  properties: {
+    text: { type: 'string' },
+    bytes: { type: 'integer' },
+    truncated: { type: 'boolean' },
+    cursor: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+    spill_path: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+  },
+};
+
+/** Shared sandbox fields of a term_run result. */
+const SANDBOX_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['mode', 'denied'],
+  properties: {
+    mode: { type: 'string' },
+    denied: { type: 'boolean' },
+  },
+};
+
+/** Fields every term_run result kind carries. */
+const RESULT_CORE_PROPERTIES = {
+  ok: { type: 'boolean' },
+  exit_code: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+  signal: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+  timed_out: { type: 'boolean' },
+  killed: { type: 'boolean' },
+  duration_ms: { type: 'integer' },
+  shell: { type: 'string' },
+  language: { type: 'string' },
+  cwd: { type: 'string' },
+  timeout_ms: { type: 'integer' },
+};
+
+/** required names shared by every term_run result kind. */
+const RESULT_CORE_REQUIRED = [
+  'kind', 'ok', 'exit_code', 'signal', 'timed_out', 'killed', 'duration_ms', 'shell', 'language', 'cwd', 'timeout_ms',
+];
+
+/** Shared term_run result schema: foreground, promoted, or background. */
+const RUN_RESULT_SCHEMA = {
+  oneOf: [
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: [...RESULT_CORE_REQUIRED, 'stdout', 'stderr'],
+      properties: {
+        kind: { type: 'string', const: 'foreground' },
+        ...RESULT_CORE_PROPERTIES,
+        stdout: OUTPUT_CHUNK_SCHEMA,
+        stderr: OUTPUT_CHUNK_SCHEMA,
+        sandbox: SANDBOX_SCHEMA,
+        note: { type: 'string' },
+      },
+    },
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: [...RESULT_CORE_REQUIRED, 'job_id', 'stdout', 'stderr'],
+      properties: {
+        kind: { type: 'string', const: 'promoted' },
+        ...RESULT_CORE_PROPERTIES,
+        job_id: { type: 'string' },
+        stdout: OUTPUT_CHUNK_SCHEMA,
+        stderr: OUTPUT_CHUNK_SCHEMA,
+        sandbox: SANDBOX_SCHEMA,
+      },
+    },
+    {
+      type: 'object',
+      additionalProperties: false,
+      required: [...RESULT_CORE_REQUIRED, 'job_id', 'note'],
+      properties: {
+        kind: { type: 'string', const: 'background' },
+        ...RESULT_CORE_PROPERTIES,
+        job_id: { type: 'string' },
+        note: { type: 'string' },
+      },
+    },
+  ],
+};
+
+/** Parameters schema of term_run (raw JSON Schema; description leads so the model writes it first). */
+const RUN_PARAMETERS = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['description'],
+  properties: {
+    description: {
+      type: 'string',
+      description: 'Five to ten words in the imperative describing what this run does and why.',
+    },
+    command: {
+      type: 'string',
+      description: 'Shell command to run. Required for language "shell"; omit for script languages.',
+    },
+    language: {
+      type: 'string',
+      enum: LANGUAGES,
+      description: 'How to run the code: "shell" (default), or a "python" or "node" script passed inline in script.',
+    },
+    script: {
+      type: 'string',
+      description: 'Script source for language "python" or "node". Sent to the interpreter on stdin; no file is written.',
+    },
+    workdir: {
+      type: 'string',
+      description: 'Working directory relative to the session cwd, or an absolute path. Defaults to the session cwd.',
+    },
+    timeout: {
+      type: 'number',
+      description: 'Timeout in milliseconds. Defaults to the plugin default and is capped by the executor.',
+    },
+    on_timeout: {
+      type: 'string',
+      enum: ['promote', 'kill'],
+      description: 'What to do at timeout: "promote" moves the run to a background job and returns its id (default); "kill" stops it.',
+    },
+    max_bytes: {
+      type: 'integer',
+      description: 'Byte budget for the first stdout/stderr page. Defaults to the plugin page size.',
+    },
+    stdin: {
+      type: 'string',
+      description: 'Optional stdin for a shell command (not allowed for script languages).',
+    },
+    run_in_background: {
+      type: 'boolean',
+      description: 'Start the run as a background job and return its job id immediately.',
+    },
+  },
+};
+
+/**
+ * Build the `term_run` tool definition.
+ * @param {ToolOptions} options plugin services and state.
+ * @returns {object} registry-ready tool definition.
+ */
+export function createRunTool(options) {
+  const { ctx, config, pages } = options;
+  return {
+    name: 'term_run',
+    description:
+      'Run a shell command, or a python/node script passed inline. Returns a structured result: ok, exit code, signal, timeout and kill flags, duration, cwd, page-cursor stdout/stderr chunks, and sandbox denial facts. Prefer this over writing one-off script files.',
+    parameters: RUN_PARAMETERS,
+    output: {
+      schema: RUN_RESULT_SCHEMA,
+      render: (_args, value) => [{ type: 'text', text: renderRunResult(value) }],
+      presentationMeta: (_args, value) => presentMeta(value),
+    },
+    presentCall: presentRunCall,
+    presentResult: presentRunResult,
+    async execute(args, exec) {
+      const { args: parsed, violations } = validateRunArgs(args);
+      if (parsed === undefined) throw new ToolArgsError(violations);
+      return runTerm(ctx, config, pages, parsed, exec);
+    },
+  };
+}
+
+/**
+ * Replayable presentation metadata: only stable JSON-compatible fields, no
+ * text bodies, cursors, or spill paths.
+ * @param {object} value a term_run result.
+ * @returns {object} JSON-compatible metadata.
+ */
+export function presentMeta(value) {
+  return {
+    kind: value.kind,
+    ok: value.ok,
+    exit_code: value.exit_code,
+    signal: value.signal,
+    timed_out: value.timed_out,
+    killed: value.killed,
+    duration_ms: value.duration_ms,
+    shell: value.shell,
+    language: value.language,
+    cwd: value.cwd,
+    timeout_ms: value.timeout_ms,
+    stdout: { bytes: value.stdout?.bytes ?? 0, truncated: value.stdout?.truncated ?? false },
+    stderr: { bytes: value.stderr?.bytes ?? 0, truncated: value.stderr?.truncated ?? false },
+    ...(value.sandbox !== undefined ? { sandbox_denied: value.sandbox.denied === true } : {}),
+    ...(value.job_id !== undefined ? { job_id: value.job_id } : {}),
+  };
+}
+
+/**
+ * Execute one validated term_run.
+ * @param {object} ctx plugin context.
+ * @param {object} config resolved configuration.
+ * @param {PageStore} pages page store.
+ * @param {object} args validated arguments.
+ * @param {object} exec tool execution context.
+ * @returns {Promise<object>} canonical TermRunResult.
+ */
+async function runTerm(ctx, config, pages, args, exec) {
+  const shell = ctx.get('shell');
+  if (shell === undefined) {
+    throw new ToolContextUnavailableError('term_run requires the shell executor service (load @deepseek-ai/dsh-shell in this composition)');
+  }
+  if (exec.signal?.aborted === true) throw new ToolAbortedError(exec.signal.reason);
+  const language = args.language;
+  const timeoutMs = Math.min(args.timeout ?? config.defaultTimeoutMs, config.maxTimeoutMs);
+  const maxBytes = args.max_bytes ?? config.pageSizeBytes;
+  if (timeoutMs <= 0) throw new ToolArgsError([`$.timeout: must be a positive number, got ${JSON.stringify(args.timeout)}`]);
+  const sessionCwd = await ensureSessionCwd(ctx, exec);
+  const prologue = language === 'shell' ? undefined : scriptPrologue(language, shell.program?.dialect, executableFor(config, language));
+  if (language !== 'shell') await assertScriptRuntime(ctx, config, language);
+  const request = await buildShellRequest(ctx, {
+    ...args,
+    timeoutMs,
+    onTimeout: args.on_timeout ?? 'promote',
+  }, exec, sessionCwd, prologue);
+  const shellDialect = shell.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash');
+  const started = Date.now();
+  const jobs = ctx.get('jobs');
+  const resolvedWorkdir = (spec) => spec.workdir ?? resolveWorkdir(args.workdir, sessionCwd) ?? process.cwd();
+  // Background start: no foreground wait; the job owns the run.
+  if (args.run_in_background === true) {
+    if (jobs === undefined) {
+      throw new ToolContextUnavailableError('run_in_background requires the background job registry (load @deepseek-ai/dsh-tool-jobs in this composition)');
+    }
+    const spec = shell.resolve({ ...request, onExpiry: 'none' });
+    const handle = startAttachedJob(ctx, {
+      jobs,
+      kind: 'term_run',
+      spec,
+      exec,
+      label: labelFor(args),
+      pumpIntervalMs: config.pumpIntervalMs,
+    });
+    if (handle === undefined) {
+      // No job controller serves this agent: run a plain foreground execution
+      // whose timeout kills the process instead of promoting it.
+      return runPlain(shell, request, exec, shellDialect, language, timeoutMs, maxBytes, pages, started, sessionCwd, args);
+    }
+    handle.detach();
+    return {
+      kind: 'background',
+      ok: false,
+      exit_code: null,
+      signal: null,
+      timed_out: false,
+      killed: false,
+      duration_ms: 0,
+      shell: shellDialect,
+      language,
+      cwd: resolvedWorkdir(spec),
+      timeout_ms: timeoutMs,
+      job_id: handle.id,
+      note: `use job_output with job_id "${handle.id}" to read output and job_kill to stop it`,
+    };
+  }
+  // Foreground: with a job registry and promote policy, register attached so
+  // the timeout can hand the live process to the background.
+  if (jobs !== undefined && (args.on_timeout ?? 'promote') === 'promote') {
+    const spec = shell.resolve({ ...request, onExpiry: 'none' });
+    const handle = startAttachedJob(ctx, {
+      jobs,
+      kind: 'term_run',
+      spec,
+      exec,
+      label: labelFor(args),
+      pumpIntervalMs: config.pumpIntervalMs,
+    });
+    if (handle !== undefined) {
+      const waited = await handle.wait(timeoutMs);
+      if (waited.kind === 'aborted') throw new ToolAbortedError(exec.signal.reason);
+      if (waited.kind === 'promoted') {
+        handle.detach();
+        const read = jobs.read(handle.id, exec.agent?.id);
+        const delta = jobDeltaText(read);
+        const duration = Date.now() - started;
+        const stdout = pages.add(delta.text, { maxBytes, spillPath: delta.spillPaths[0] ?? null });
+        return {
+          kind: 'promoted',
+          ok: false,
+          exit_code: null,
+          signal: null,
+          timed_out: true,
+          killed: false,
+          duration_ms: duration,
+          shell: shellDialect,
+          language,
+          cwd: resolvedWorkdir(spec),
+          timeout_ms: timeoutMs,
+          job_id: handle.id,
+          stdout,
+          stderr: emptyChunk(),
+          ...(handle.process()?.sandbox !== undefined
+            ? { sandbox: { mode: handle.process().sandbox.mode, denied: handle.process().sandbox.denied === true } }
+            : {}),
+        };
+      }
+      if (waited.kind === 'preparation-timeout') {
+        return {
+          kind: 'foreground',
+          ok: false,
+          exit_code: null,
+          signal: 'SIGKILL',
+          timed_out: true,
+          killed: true,
+          duration_ms: Date.now() - started,
+          shell: shellDialect,
+          language,
+          cwd: resolvedWorkdir(spec),
+          timeout_ms: timeoutMs,
+          stdout: emptyChunk(),
+          stderr: emptyChunk(),
+          note: 'timed out before the process started',
+        };
+      }
+      const hooks = handle.hooks();
+      const outcome = await hooks?.done;
+      const failure = handle.failure();
+      handle.remove();
+      if (failure !== undefined) throw failure;
+      const result = handle.process()?.result ? await handle.process().result() : undefined;
+      if (result === undefined) throw new HarnessError('the run settled without a result', 'TOOL_CONTEXT_UNAVAILABLE');
+      const summary = summarizeResult(result);
+      const duration = Date.now() - started;
+      return finalizeForeground({ summary, duration, shellDialect, language, cwd: resolvedWorkdir(spec), timeoutMs, maxBytes, pages, stopped: handle.stopped(), outcome });
+    }
+  }
+  // Plain foreground execution (no job registry, kill policy, or no controller).
+  return runPlain(shell, request, exec, shellDialect, language, timeoutMs, maxBytes, pages, started, sessionCwd, args);
+}
+
+/**
+ * Execute one foreground run directly through the shell executor with a hard
+ * deadline (the executor kills at expiry). Used when no job registry serves
+ * the call, when the model asked for `on_timeout: "kill"`, and as the
+ * fallback when job registration is refused.
+ * @param {object} shell host ShellExecutor.
+ * @param {object} request shell request without expiry policy.
+ * @param {object} exec tool execution context.
+ * @param {string} shellDialect bash or pwsh.
+ * @param {string} language shell, python, or node.
+ * @param {number} timeoutMs effective timeout.
+ * @param {number} maxBytes page budget.
+ * @param {PageStore} pages page store.
+ * @param {number} started start timestamp.
+ * @param {string | undefined} sessionCwd session working directory.
+ * @param {object} args validated arguments.
+ * @returns {Promise<object>} canonical TermRunResult.
+ */
+async function runPlain(shell, request, exec, shellDialect, language, timeoutMs, maxBytes, pages, started, sessionCwd, args) {
+  const killsAtDeadline = (args.on_timeout ?? 'promote') === 'kill';
+  let spec;
+  try {
+    spec = shell.resolve({
+      ...request,
+      onExpiry: killsAtDeadline ? 'kill' : 'none',
+      signal: exec.signal,
+    });
+  } catch (error) {
+    throw mapAbort(exec.signal, error);
+  }
+  let result;
+  try {
+    const proc = await shell.execute(spec);
+    result = await proc.result();
+  } catch (error) {
+    throw mapAbort(exec.signal, error);
+  }
+  if (result.aborted === true) throw new ToolAbortedError(exec.signal.reason);
+  const summary = summarizeResult(result);
+  const cwd = spec.workdir ?? resolveWorkdir(args.workdir, sessionCwd) ?? process.cwd();
+  return finalizeForeground({ summary, duration: Date.now() - started, shellDialect, language, cwd, timeoutMs, maxBytes, pages, stopped: undefined, outcome: undefined });
+}
+
+/**
+ * Shape a settled foreground result and page its streams through the store.
+ * @param {object} input assembled pieces.
+ * @returns {object} canonical foreground TermRunResult.
+ */
+function finalizeForeground({ summary, duration, shellDialect, language, cwd, timeoutMs, maxBytes, pages, stopped, outcome }) {
+  const result = {
+    ...summary,
+    kind: 'foreground',
+    duration_ms: duration,
+    shell: shellDialect,
+    language,
+    cwd,
+    timeout_ms: timeoutMs,
+  };
+  result.timed_out = timeoutMs > 0 && result.timed_out === true;
+  if (stopped !== undefined && stopped !== 'tool call aborted') {
+    result.killed = true;
+    result.note = stopped;
+  }
+  if (result.timed_out && result.killed === false && result.signal === null) {
+    // Executor killed at the deadline (on_timeout kill, or no job controller).
+    result.killed = true;
+  }
+  if (outcome !== undefined && outcome.status === 'killed' && outcome.detail !== undefined && result.note === undefined) {
+    result.note = outcome.detail;
+  }
+  result.stdout = pageStream(pages, result.stdout, maxBytes);
+  result.stderr = pageStream(pages, result.stderr, maxBytes);
+  result.ok = result.exit_code === 0 && result.signal === null && !result.timed_out && !result.killed;
+  return result;
+}
+
+/**
+ * Turn one host stream into a paged OutputChunk.
+ * @param {PageStore} pages store.
+ * @param {{ text: string, bytes: number, truncated: boolean, spill_path: string | null }} stream host stream fields.
+ * @param {number} maxBytes page budget.
+ * @returns {import('./utf8.js').OutputChunk} the first page.
+ */
+function pageStream(pages, stream, maxBytes) {
+  if (stream.bytes === 0 && stream.text.length === 0) return emptyChunk(stream.spill_path);
+  return pages.add(stream.text, { maxBytes, spillPath: stream.spill_path, spilled: stream.truncated === true });
+}
+
+/**
+ * @param {string | null} [spillPath] spill file when the stream was empty but spilled.
+ * @returns {import('./utf8.js').OutputChunk} an empty chunk.
+ */
+export function emptyChunk(spillPath = null) {
+  return { text: '', bytes: 0, truncated: false, cursor: null, spill_path: spillPath };
+}
+
+/**
+ * @param {object} args validated run arguments.
+ * @returns {string} job label.
+ */
+function labelFor(args) {
+  if (args.language === 'shell') return args.command;
+  return `${args.language} script: ${args.description}`;
+}
+
+/**
+ * Build the `term_output` tool definition.
+ * @param {ToolOptions} options plugin services and state.
+ * @returns {object} registry-ready tool definition.
+ */
+export function createOutputTool(options) {
+  const { config, pages } = options;
+  return {
+    name: 'term_output',
+    description: 'Read the next page of a truncated term_run stdout or stderr stream by cursor. Cursors stay valid only within this session load.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['cursor'],
+      properties: {
+        cursor: { type: 'string', description: 'Cursor returned in a truncated term_run chunk.' },
+        max_bytes: { type: 'integer', description: 'Byte budget for this page. Defaults to the plugin page size.' },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['text', 'bytes', 'cursor', 'done'],
+        properties: {
+          text: { type: 'string' },
+          bytes: { type: 'integer' },
+          cursor: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          done: { type: 'boolean' },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: renderOutputPage(value) }],
+    },
+    presentCall: (args) => ({ card: 'generic', title: `Read next output page for cursor ${args.cursor}`, kind: 'read', rawInput: args.cursor }),
+    presentResult: (_args, result) => ({ card: 'generic', content: result.content }),
+    async execute(args, exec) {
+      if (exec.signal?.aborted === true) throw new ToolAbortedError(exec.signal.reason);
+      if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+        throw new ToolArgsError(['$: expected an object']);
+      }
+      const record = /** @type {Record<string, unknown>} */ (args);
+      const violations = [];
+      for (const key of Object.keys(record)) {
+        if (key !== 'cursor' && key !== 'max_bytes') violations.push(`$.${key}: unexpected property`);
+      }
+      if (typeof record.cursor !== 'string' || record.cursor.length === 0) violations.push('$.cursor: expected a non-empty string');
+      if (record.max_bytes !== undefined && (typeof record.max_bytes !== 'number' || !Number.isSafeInteger(record.max_bytes) || record.max_bytes <= 0)) {
+        violations.push(`$.max_bytes: expected a positive integer, got ${JSON.stringify(record.max_bytes)}`);
+      }
+      if (violations.length > 0) throw new ToolArgsError(violations);
+      return pages.next(record.cursor, record.max_bytes ?? config.pageSizeBytes);
+    },
+  };
+}
+
+/**
+ * Build the `term_state` tool definition. Read-only: reports the shell
+ * dialect, session cwd, live jobs, terminal sessions, and environment
+ * variable names (never values).
+ * @param {ToolOptions} options plugin services and state.
+ * @returns {object} registry-ready tool definition.
+ */
+export function createStateTool(options) {
+  const { ctx } = options;
+  return {
+    name: 'term_state',
+    description: 'Show what the session knows about its terminal environment: shell dialect, session cwd, background jobs, terminal sessions, and DSH/session environment variable names (names only, never values).',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    isConcurrencySafe: () => true,
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['shell', 'session_cwd', 'jobs', 'terminals', 'env', 'notes'],
+        properties: {
+          shell: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          session_cwd: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          jobs: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['job_id', 'kind', 'status'],
+              properties: {
+                job_id: { type: 'string' },
+                kind: { type: 'string' },
+                status: { type: 'string' },
+                detail: { type: 'string' },
+              },
+            },
+          },
+          terminals: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['session_id', 'name', 'type', 'status', 'control'],
+              properties: {
+                session_id: { type: 'string' },
+                name: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+                type: { type: 'string' },
+                status: { type: 'string' },
+                cwd: { type: 'string' },
+                control: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+              },
+            },
+          },
+          env: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['dsh', 'session'],
+            properties: {
+              dsh: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['name'],
+                  properties: {
+                    name: { type: 'string' },
+                    description: { type: 'string' },
+                    contributor: { type: 'string' },
+                  },
+                },
+              },
+              session: { type: 'array', items: { type: 'string' } },
+            },
+          },
+          notes: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: renderState(value) }],
+    },
+    presentCall: () => ({ card: 'generic', title: 'Inspect the terminal session state', kind: 'read' }),
+    presentResult: (_args, result) => ({ card: 'generic', content: result.content }),
+    async execute(_args, exec) {
+      if (exec.signal?.aborted === true) throw new ToolAbortedError(exec.signal.reason);
+      const notes = [];
+      const shell = ctx.get('shell');
+      const agent = exec.agent;
+      let sessionCwd = null;
+      const workingDirectory = ctx.get('workingDirectory');
+      if (workingDirectory !== undefined && agent !== undefined) {
+        try {
+          sessionCwd = await workingDirectory.ensure(agent, exec.signal);
+        } catch (error) {
+          if (exec.signal?.aborted === true) throw new ToolAbortedError(exec.signal.reason);
+          notes.push(`session cwd unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } else if (workingDirectory === undefined) {
+        notes.push('working directory service is not loaded');
+      }
+      /** @type {Array<{ job_id: string, kind: string, status: string, detail?: string }>} */
+      const jobs = [];
+      const registry = ctx.get('jobs');
+      if (registry !== undefined) {
+        try {
+          for (const job of registry.list(agent?.id)) {
+            jobs.push({
+              job_id: job.id,
+              kind: job.kind,
+              status: job.status,
+              ...(typeof job.detail === 'string' ? { detail: job.detail } : job.progress !== undefined ? { detail: job.progress } : {}),
+            });
+          }
+        } catch (error) {
+          notes.push(`job registry unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } else {
+        notes.push('background job registry is not loaded');
+      }
+      /** @type {Array<{ session_id: string, name: string | null, type: string, status: string, cwd?: string, control: string | null }>} */
+      const terminals = [];
+      const terminalsService = ctx.get('terminals');
+      if (terminalsService !== undefined && agent !== undefined) {
+        try {
+          for (const terminal of terminalsService.list(agent)) {
+            terminals.push({
+              session_id: String(terminal.sessionId),
+              name: terminal.name ?? null,
+              type: terminal.type,
+              status: terminal.status?.kind ?? String(terminal.status ?? 'unknown'),
+              ...(typeof terminal.cwd === 'string' ? { cwd: terminal.cwd } : {}),
+              control: terminal.control ?? null,
+            });
+          }
+        } catch (error) {
+          notes.push(`terminal service unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } else if (terminalsService !== undefined) {
+        notes.push('terminal sessions require an agent execution context');
+      }
+      const dsh = collectDshNames(ctx, exec, notes);
+      const session = typeof exec.agent?.session === 'object' && exec.agent.session !== null
+        ? ['DSH_SESSION_ID']
+        : [];
+      return {
+        shell: shell?.program?.dialect ?? shell?.sandboxMode ?? null,
+        session_cwd: sessionCwd,
+        jobs,
+        terminals,
+        env: { dsh, session },
+        notes,
+      };
+    },
+  };
+}
+
+/**
+ * Collect DSH_* variable names the host will export. Uses the shell-env
+ * registry listing when available and falls back to the well-known names.
+ * @param {object} ctx plugin context.
+ * @param {object} exec tool execution context.
+ * @param {string[]} notes sink for capability notes.
+ * @returns {Array<{ name: string, description?: string, contributor?: string }>} names only.
+ */
+function collectDshNames(ctx, exec, notes) {
+  const shellEnv = ctx.get('shellEnv');
+  /** @type {Array<{ name: string, description?: string, contributor?: string }>} */
+  const names = [];
+  if (shellEnv !== undefined && typeof shellEnv.list === 'function') {
+    try {
+      for (const item of shellEnv.list()) {
+        const name = typeof item?.key === 'string' ? item.key : item?.name;
+        if (typeof name !== 'string' || name.length === 0) continue;
+        names.push({
+          name,
+          ...(typeof item.description === 'string' ? { description: item.description } : {}),
+          ...(typeof item.contributor === 'string' ? { contributor: item.contributor } : {}),
+        });
+      }
+    } catch (error) {
+      notes.push(`shell env registry unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  } else {
+    notes.push('shell env registry is not loaded; names are listed from the host defaults');
+  }
+  if (shellEnv !== undefined && typeof shellEnv.collect === 'function') {
+    try {
+      const collected = shellEnv.collect(exec) ?? {};
+      for (const key of Object.keys(collected)) {
+        if (key.startsWith('DSH_') && !names.some((item) => item.name === key)) {
+          names.push({ name: key });
+        }
+      }
+    } catch (error) {
+      notes.push(`shell env collection unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  } else if (names.length === 0) {
+    for (const name of ['DSH_HOME', 'DSH_SHELL', 'DSH_SESSION_ID', 'DSH_PROFILE', 'DSH_PROFILE_DIR', 'DSH_INSTALL_DIR']) {
+      names.push({ name });
+    }
+  }
+  names.sort((a, b) => a.name.localeCompare(b.name));
+  return names;
+}

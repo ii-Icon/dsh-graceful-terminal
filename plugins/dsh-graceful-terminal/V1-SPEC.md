@@ -249,13 +249,13 @@ A non-zero exit code is a result to interpret, not a tool error; check sandbox.d
 | 取消 | 前台运行中 abort `exec.signal`，工具中止且不残留 job/timer |
 | 可重放 | 保存结果后重放，`presentationMeta` 与 `render` 输出与首次一致 |
 
-## 9. 待核对项（实现前，用运行中 DSH 的 `dsh-doc` / 源码）
+## 9. 待核对项（实现前，用运行中 DSH 的 `dsh-doc` / 源码）——已核对结果见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §7
 
-1. `ctx.shell` 的准确方法签名与 `ShellRunResult` 字段名（`exitCode`、`signal`、`timedOut`、`stdout.text` 等）在 0.2.2-rc.5 的可用性。
-2. `ctx.jobs` 的 `start`/`detach` 接口是否对第三方插件开放（`tool-bash` 使用了它）。
-3. `ctx.systemPrompt.section()` 的注册形式；若不可用，回退为宿主允许的其他静态提示机制或不做指引（并在文档标注）。
-4. `ctx.tools.restrict()` 的准确签名与作用域（是否仅影响当前 Agent；默认隐藏 `bash`/`pwsh` 时同一调用能否同时隐藏多个名字）。
-5. `ctx.shellEnv` 的可选字段/读取方式（`list()` 是否在 0.2.2-rc.5 可用）；`dshEnv` 需要哪些键。
+1. `ctx.shell` 的准确方法签名与 `ShellRunResult` 字段名（`exitCode`、`signal`、`timedOut`、`stdout.text` 等）在 0.2.2-rc.5 的可用性。**（已核对：`resolve(request): spec`、`execute(spec): Promise<handle>`，`handle.result()`；`ShellRunResult` 字段 `exitCode/signal/timedOut/aborted/stdout.text/truncated/stderr/sandbox` 与源码一致。）**
+2. `ctx.jobs` 的 `start`/`detach` 接口是否对第三方插件开放（`tool-bash` 使用了它）。**（已核对：`start/wait/read/kill/remove/list` 可用；0.2.2 `JobRegistry` 没有 `detach()`，仅当存在时调用；无 controller 时 `start` 抛 `JOB_CONTROLLER_UNAVAILABLE`，插件回退普通前景。）**
+3. `ctx.systemPrompt.section()` 的注册形式；若不可用，回退为宿主允许的其他静态提示机制或不做指引（并在文档标注）。**（已核对：`section({ name, order, text, retirement? })` 可用，`order` 为有限数。）**
+4. `ctx.tools.restrict()` 的准确签名与作用域（是否仅影响当前 Agent；默认隐藏 `bash`/`pwsh` 时同一调用能否同时隐藏多个名字）。**（已核对：`restrict({ deny: [...] })` 要求 scoped context（`agent.ctx`），可一次隐藏多个名字，返回 disposer。）**
+5. `ctx.shellEnv` 的可选字段/读取方式（`list()` 是否在 0.2.2-rc.5 可用）；`dshEnv` 需要哪些键。**（已核对：`collect(exec)` 可用；`list()` 在 0.2.2 仅返回插件贡献，内置 `DSH_*` 由 `collect` 或回退默认列表补齐。）**
 6. 宿主是否对第三方工具应用 `timeout-policy`（仅核对，不影响 V1 决定：V1 不注册 `timeout-policy`，超时由执行器与 `on_timeout` 控制）。
-7. 运行中 DSH 是否存在 `ctx.workingDirectory.ensure(agent, signal)` 或 Session cwd 的等价公开接口，用于 `term_state.session_cwd`。
-8. 解释器解析：`ctx.shellEnv.list()` 中是否暴露随包 Python/Node 的路径（或 `load_workspace_dependencies` 同源的公开接口）；`process.execPath` 在执行器内是否是可见的 Node 路径。
+7. 运行中 DSH 是否存在 `ctx.workingDirectory.ensure(agent, signal)` 或 Session cwd 的等价公开接口，用于 `term_state.session_cwd`。**（已核对：`ensure(agent, signal)` 可用。）**
+8. 解释器解析：`ctx.shellEnv.list()` 中是否暴露随包 Python/Node 的路径（或 `load_workspace_dependencies` 同源的公开接口）；`process.execPath` 在执行器内是否是可见的 Node 路径。**（已核对：不暴露；用 `pythonPath`/`nodePath` 配置，node 回退 `DSH_NODE_EXECUTABLE`，否则 PATH 上的 `python`/`node`，并以 `--version` 探针校验。）**

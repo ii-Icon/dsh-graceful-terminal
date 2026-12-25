@@ -1,0 +1,101 @@
+/**
+ * Plugin configuration: validation and resolved defaults. `Config` is a
+ * plain Standard Schema v1 validator object, so the host loader validates
+ * cordis.yml values (and reports issues) without the plugin importing any
+ * host package at runtime.
+ * @module dsh-graceful-terminal/config
+ */
+
+const TOOL_NAME = /^[a-z][a-z0-9_]*$/;
+
+/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number }>} */
+export const DEFAULT_CONFIG = Object.freeze({
+  defaultTimeoutMs: 120000,
+  maxTimeoutMs: 600000,
+  pageSizeBytes: 16384,
+  guide: true,
+  disableHostTools: Object.freeze(['bash', 'pwsh']),
+  pythonPath: undefined,
+  nodePath: undefined,
+  pumpIntervalMs: 250,
+});
+
+/**
+ * Validate raw configuration and resolve defaults. Throws with a precise
+ * message on invalid input so a misconfiguration fails at load.
+ * @param {unknown} raw configuration object from cordis.yml.
+ * @returns {object} resolved configuration.
+ */
+export function resolveConfig(raw) {
+  if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) {
+    throw new Error('dsh-graceful-terminal: config must be an object');
+  }
+  const input = /** @type {Record<string, unknown>} */ (raw ?? {});
+  const known = new Set(Object.keys(DEFAULT_CONFIG));
+  for (const key of Object.keys(input)) {
+    if (!known.has(key)) throw new Error(`dsh-graceful-terminal: unknown config field "${key}"`);
+  }
+  const pickNumber = (field, min, integer) => {
+    const value = input[field] ?? DEFAULT_CONFIG[field];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || (integer && !Number.isSafeInteger(value))) {
+      throw new Error(`dsh-graceful-terminal: ${field} must be ${integer ? 'an integer' : 'a number'} >= ${min}, got ${JSON.stringify(value)}`);
+    }
+    return value;
+  };
+  const pickOptionalPath = (field) => {
+    const value = input[field];
+    if (value === undefined || value === null || value === '') return undefined;
+    if (typeof value !== 'string') throw new Error(`dsh-graceful-terminal: ${field} must be a string path, got ${JSON.stringify(value)}`);
+    return value;
+  };
+  const guide = input.guide ?? DEFAULT_CONFIG.guide;
+  if (typeof guide !== 'boolean') throw new Error(`dsh-graceful-terminal: guide must be a boolean, got ${JSON.stringify(guide)}`);
+  const disableRaw = input.disableHostTools ?? DEFAULT_CONFIG.disableHostTools;
+  if (!Array.isArray(disableRaw) || disableRaw.some((name) => typeof name !== 'string')) {
+    throw new Error(`dsh-graceful-terminal: disableHostTools must be an array of tool names, got ${JSON.stringify(disableRaw)}`);
+  }
+  const disableHostTools = [...new Set(disableRaw)];
+  for (const name of disableHostTools) {
+    if (!TOOL_NAME.test(name)) throw new Error(`dsh-graceful-terminal: disableHostTools entry "${name}" is not a valid tool name`);
+    if (name === 'run_code' || name.startsWith('term_')) {
+      throw new Error(`dsh-graceful-terminal: disableHostTools must not hide "${name}"; host and this plugin's own tools are off limits`);
+    }
+  }
+  const defaultTimeoutMs = pickNumber('defaultTimeoutMs', 1, false);
+  const maxTimeoutMs = pickNumber('maxTimeoutMs', 1, false);
+  if (defaultTimeoutMs > maxTimeoutMs) {
+    throw new Error(`dsh-graceful-terminal: defaultTimeoutMs (${defaultTimeoutMs}) exceeds maxTimeoutMs (${maxTimeoutMs})`);
+  }
+  return {
+    defaultTimeoutMs,
+    maxTimeoutMs,
+    pageSizeBytes: pickNumber('pageSizeBytes', 256, true),
+    guide,
+    disableHostTools,
+    pythonPath: pickOptionalPath('pythonPath'),
+    nodePath: pickOptionalPath('nodePath'),
+    pumpIntervalMs: pickNumber('pumpIntervalMs', 10, true),
+  };
+}
+
+/**
+ * Standard Schema v1 validator object exported as `Config`.
+ * @type {object}
+ */
+export const Config = Object.freeze({
+  '~standard': Object.freeze({
+    version: 1,
+    vendor: 'dsh-graceful-terminal',
+    /**
+     * @param {unknown} value raw config value.
+     * @returns {{ value: object } | { issues: Array<{ message: string, path: Array<string | number> }> }} validation result.
+     */
+    validate(value) {
+      try {
+        return { value: resolveConfig(value) };
+      } catch (error) {
+        return { issues: [{ message: error instanceof Error ? error.message : String(error), path: [] }] };
+      }
+    },
+  }),
+});
