@@ -24,6 +24,9 @@ export const RESET_MESSAGE = 'The persistent shell was reset; the next persist c
 
 const INTERACTIVE_NOTE = 'the command stopped at an interactive prompt (stdin read); the shell is still running with the program waiting — use term_session for interactive programs, or send input to finish';
 
+/** Prefix of the trailing line that carries the persistent shell's working directory after the command. */
+export const CWD_MARKER = '__DSH_GRACEFUL_CWD:';
+
 /** The host may report a normal command as idle (stdin_read) before its output arrives; wait this long for the markers before treating the wait as an interactive prompt. */
 const INTERACTIVE_GRACE_MS = 250;
 
@@ -79,9 +82,9 @@ export function wrapPersistentCommand(command, marker, dialect) {
       .replaceAll('"', '`"')
       .replaceAll('$', '`$')
       .replaceAll('\n', '`' + 'n');
-    return `Write-Output ${quoteForPwsh(marker.start)}; $LASTEXITCODE = $null; $__dsh_graceful_ok = $true; try { Invoke-Expression "${body}" } catch { $__dsh_graceful_ok = $false }; if ($null -ne $LASTEXITCODE) { $__dsh_graceful_status = [int]$LASTEXITCODE } else { $__dsh_graceful_status = if ($__dsh_graceful_ok) { 0 } else { 1 } }; Write-Output (${quoteForPwsh(marker.end)} + $__dsh_graceful_status)`;
+    return `Write-Output ${quoteForPwsh(marker.start)}; $LASTEXITCODE = $null; $__dsh_graceful_ok = $true; try { Invoke-Expression "${body}" } catch { $__dsh_graceful_ok = $false }; if ($null -ne $LASTEXITCODE) { $__dsh_graceful_status = [int]$LASTEXITCODE } else { $__dsh_graceful_status = if ($__dsh_graceful_ok) { 0 } else { 1 } }; Write-Output (${quoteForPwsh(marker.end)} + $__dsh_graceful_status); Write-Output (${quoteForPwsh(CWD_MARKER)} + (Get-Location).ProviderPath)`;
   }
-  return `printf '%s\\n' ${quoteForBash(marker.start)}; eval -- ${quoteForBash(command)}; __dsh_graceful_status=$?; printf '%s%s\\n' ${quoteForBash(marker.end)} "$__dsh_graceful_status"`;
+  return `printf '%s\\n' ${quoteForBash(marker.start)}; eval -- ${quoteForBash(command)}; __dsh_graceful_status=$?; printf '%s%s\\n' ${quoteForBash(marker.end)} "$__dsh_graceful_status"; printf '%s%s\\n' '${CWD_MARKER}' "$PWD"`;
 }
 
 /**
@@ -99,13 +102,20 @@ export function startupLine(dialect) {
  * Extract the captured output and exit status between markers.
  * @param {string} text retained scrollback.
  * @param {{ start: string, end: string }} marker markers.
- * @returns {{ text: string, incomplete: boolean, exitCode: number } | undefined} capture, or undefined when the end marker is missing.
+ * @returns {{ text: string, incomplete: boolean, exitCode: number, cwd?: string } | undefined} capture, or undefined when the end marker is missing.
  */
 export function commandOutput(text, marker) {
   const end = text.lastIndexOf(marker.end);
   if (end < 0) return undefined;
-  const status = /^(\d+) *\r?\n?/.exec(text.slice(end + marker.end.length))?.[1];
+  const afterEnd = text.slice(end + marker.end.length);
+  const statusMatch = /^(\d+) *\r?\n?/.exec(afterEnd);
+  const status = statusMatch?.[1];
   if (status === undefined) return undefined;
+  // The wrapper prints the shell's working directory on the line after the
+  // end marker; it is protocol output and must not reach the command's stdout.
+  let cwd;
+  const cwdMatch = new RegExp(`^${CWD_MARKER}([^\\r\\n]*)`).exec(afterEnd.slice(statusMatch[0].length));
+  if (cwdMatch !== null && cwdMatch[1].length > 0) cwd = cwdMatch[1];
   const startMarker = text.lastIndexOf(marker.start, end);
   const start = startMarker < 0 ? 0 : startMarker + marker.start.length;
   const body = text.slice(start, end).replace(/^\r?\n/, '');
@@ -113,6 +123,7 @@ export function commandOutput(text, marker) {
     text: body.replace(/(?:\r?\n)+$/, ''),
     incomplete: startMarker < 0,
     exitCode: Number(status),
+    ...(cwd !== undefined ? { cwd } : {}),
   };
 }
 
@@ -303,6 +314,8 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     // now, never the arbitrary echo of the command's own output.
     const echoStrip = dialect === 'pwsh' ? wrapped : undefined;
     const bodyOutput = (text) => (echoStrip === undefined ? text : text.replaceAll(echoStrip, ''));
+    // The wrapper prints the shell's working directory after the end marker;
+    // each result path updates shell.cwd from the parsed capture.
     // The host keeps the previous command's marker in the scrollback; an empty
     // write clears it so the new command never matches stale output.
     try {
@@ -377,6 +390,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
         if (latest.text.includes(marker.end)) {
           const complete = commandOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker);
           if (complete !== undefined) {
+            if (complete.cwd !== undefined) shell.cwd = complete.cwd;
             const ok = complete.exitCode === 0;
             return {
               kind: 'foreground',

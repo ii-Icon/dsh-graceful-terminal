@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { commandOutput, createPersistentRegistry, markers, partialOutput, quoteForBash, quoteForPwsh, retainedScrollback, startupLine, wrapPersistentCommand } from '../src/persistent.js';
+import { CWD_MARKER, commandOutput, createPersistentRegistry, markers, partialOutput, quoteForBash, quoteForPwsh, retainedScrollback, startupLine, wrapPersistentCommand } from '../src/persistent.js';
 import { Config, resolveConfig } from '../src/config.js';
 import { ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from '../src/errors.js';
 import { PageStore } from '../src/pages.js';
@@ -142,15 +142,16 @@ function makeExec(agent, controller = new AbortController()) {
  * @param {string} waitReason wait reason.
  * @param {string} body captured body.
  * @param {number} exitCode exit status printed after the end marker.
+ * @param {string} [cwd] persistent shell working directory printed after the status.
  * @returns {Function} replacement startSend.
  */
-function wrapWithMarkers(terminals, _waitReason, body, exitCode) {
+function wrapWithMarkers(terminals, _waitReason, body, exitCode, cwd) {
   const original = terminals.startSend;
   return (owner, id, request) => {
     const operation = original(owner, id, request);
     if (request.text !== '' && request.text !== startupLine('bash')) {
       const marker = markersFrom(request.text);
-      terminals.setScrollback(`${marker.start}\n${body}\n${marker.end}${exitCode}\n`);
+      terminals.setScrollback(`${marker.start}\n${body}\n${marker.end}${exitCode}\n${cwd === undefined ? '' : `${CWD_MARKER}${cwd}\n`}`);
     }
     return operation;
   };
@@ -172,6 +173,8 @@ test('wrapPersistentCommand brackets the command and prints its exit status in b
   assert.ok(pwsh.includes('$LASTEXITCODE'));
   assert.ok(pwsh.includes('$__dsh_graceful_ok'));
   assert.ok(pwsh.includes(`'${MARKER.end}' + $__dsh_graceful_status`));
+  assert.ok(bash.includes(CWD_MARKER) && bash.includes('$PWD'));
+  assert.ok(pwsh.includes(CWD_MARKER) && pwsh.includes('Get-Location'));
   assert.equal(pwsh.split('\n').length, 1);
   const quoted = wrapPersistentCommand('it\'s $x "y" `z`', MARKER, 'pwsh');
   assert.ok(quoted.includes('Invoke-Expression "it\'s `$x `"y`" ``z``"'));
@@ -184,6 +187,8 @@ test('wrapPersistentCommand brackets the command and prints its exit status in b
 test('commandOutput extracts the body and exit status and flags a dropped start marker', () => {
   const text = `noise\n${MARKER.start}\nhello\nworld\n${MARKER.end}3\n`;
   assert.deepEqual(commandOutput(text, MARKER), { text: 'hello\nworld', incomplete: false, exitCode: 3 });
+  assert.deepEqual(commandOutput(`${MARKER.start}\nhi\n${MARKER.end}0\n${CWD_MARKER}/new/dir\n`, MARKER), { text: 'hi', incomplete: false, exitCode: 0, cwd: '/new/dir' });
+  assert.deepEqual(commandOutput(`${MARKER.start}\n\n${MARKER.end}2\n${CWD_MARKER}/elsewhere\n`, MARKER), { text: '', incomplete: false, exitCode: 2, cwd: '/elsewhere' });
   assert.deepEqual(commandOutput(`${MARKER.end}3  \n`, MARKER), { text: '', incomplete: true, exitCode: 3 });
   assert.equal(commandOutput(`noise\n${MARKER.end}0\n`, MARKER)?.incomplete, true);
   assert.equal(commandOutput('no end marker', MARKER), undefined);
@@ -235,6 +240,22 @@ test('persistent registry runs commands in one shell per agent and keeps state a
   assert.equal(terminals.calls.kill.length, 1);
   assert.equal(terminals.calls.kill[0].reason, 'plugin disposed');
   assert.equal(registry.state(agent), undefined);
+});
+
+test('persistent shell cwd marker becomes the reported cwd and is stripped from stdout', async () => {
+  const terminals = makeTerminals([{ scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '' }]);
+  const registry = createPersistentRegistry(makeCtx(terminals), { config: resolveConfig({ enablePersistent: true }), dialect: 'bash' });
+  terminals.startSend = wrapWithMarkers(terminals, 'stdin_read', 'cd output', 0, '/work/project/sub');
+  const result = await registry.run(agent, 'cd sub', { timeoutMs: 1000 }, makeExec(agent));
+  assert.equal(result.ok, true);
+  assert.equal(result.cwd, '/work/project/sub');
+  assert.equal(result.stdout, 'cd output');
+  assert.equal(result.note, undefined);
+  assert.deepEqual(registry.state(agent), { session_id: 't-1', cwd: '/work/project/sub' });
+  const info = await registry.run(agent, 'echo ok', { timeoutMs: 1000 }, makeExec(agent));
+  assert.equal(info.stdout, 'cd output');
+  assert.equal(info.cwd, '/work/project/sub');
+  await registry.dispose();
 });
 
 test('persistent registry resets the shell on timeout, abort, send failure and shell exit', async () => {
@@ -325,13 +346,14 @@ test('persistent registry strips the echoed pwsh wrapper and keeps the command o
     if (request.text !== '' && request.text !== startupLine('pwsh') && !marked) {
       marked = true;
       const marker = markersFrom(request.text);
-      terminals.setScrollback(`${request.text}\r\n${marker.start}\r\nhello from pwsh\r\n${marker.end}0 \r\n`);
+      terminals.setScrollback(`${request.text}\r\n${marker.start}\r\nhello from pwsh\r\n${marker.end}0 \r\n${CWD_MARKER}C:\\work\\pwsh\r\n`);
     }
     return operation;
   };
   const result = await registry.run(agent, 'Write-Output hello', { timeoutMs: 1000 }, makeExec(agent));
   assert.equal(result.ok, true);
   assert.equal(result.stdout, 'hello from pwsh');
+  assert.equal(result.cwd, 'C:\\work\\pwsh');
   assert.equal(result.shell, 'pwsh');
   assert.equal(terminals.calls.send[0].request.text, startupLine('pwsh'));
   await registry.dispose();

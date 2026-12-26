@@ -105,7 +105,7 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 
 #### L2 持久与交互层（可选，按需打开）
 
-- 体验上的默认选择：**一次调用独立**（L1），需要跨调用状态时显式声明。V1 提供 `term_persist.ensure` 类的"首次调用自动建立持久 shell、后续调用沿用"语义，规则为：每个 Agent 一个持久 shell，任何超时/取消/exit 都明确告知"shell 已重置"，并在结果中标注 `reset: true`；交互式程序（检测到 stdin 等待）不进入持久 shell，而是引导到 `term_session`。
+- 体验上的默认选择：**一次调用独立**（L1），需要跨调用状态时显式声明。V1 提供 `term_persist.ensure` 类的"首次调用自动建立持久 shell、后续调用沿用"语义，规则为：每个 Agent 一个持久 shell，任何超时/取消/exit 都明确告知"shell 已重置"，并在结果中标注 `reset: true`；交互式程序（检测到 stdin 等待）不进入持久 shell，而是引导到 `term_session`。持久 shell 的真实工作目录由包装命令在结束标记后打印的 `__DSH_GRACEFUL_CWD:` 行回传（bash 用 `$PWD`，pwsh 用 `(Get-Location).ProviderPath`），解析时剥离、不进 stdout；结果的 `cwd` 与 `term_state.persistent.shell.cwd` 随 `cd` 更新，不再固定为 spawn 时的初始目录。
 - `term_session`（对 `terminal_*` 的薄封装/统一入口）：`open`/`send`/`read`/`signal`/`close`/`list` 的能力通过一个工具 + `action` 分派，减少工具数量与模型选择成本；若宿主未挂载 `ctx.terminals` 则给出结构化错误 `TERMINAL_UNAVAILABLE` 并提示安装 `terminal-bundle`。
 - 控制权语义完全沿用 `terminal-panel`：用户接管后 Agent 只能读，返回明确原因 `USER_CONTROLS`；不强改。
 
