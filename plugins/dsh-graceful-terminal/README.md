@@ -68,9 +68,23 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 
 3. **建议的方言配置**：终端后端 `@deepseek-ai/dsh-terminal-bash` 的 `shellDialect` 默认恒为 `bash`（Windows 也如此）。若在 Windows 上希望持久 shell 用 pwsh，需在同一补丁层覆盖 `optional-terminal-registry` 的 `config`。`optional-terminal-panel` 的 `preferredShells` 影响侧栏终端的壳选择，与 `term_session`/持久 shell 的 `shell` 后端方言不是同一件事。建议用 profile 的 `cordis.patch.yml` 在组内按 id 覆盖（或在 `--patch` overlay 中）；仅当两者一致时，插件的 pwsh 包装才与后端一致。
 
-4. **验证**：重启后新建会话（或刷新会话），`term_state` 的 `terminals` 非空、`persistent.enabled` 为 `true`；调用 `term_session(action: "list")` 应返回列表；`term_run(description, command: "cd ...", persist: true)` 后再一次 `persist: true` 的 `term_run` 应保留 cwd。若未生效：确认 profile 当前是 Desktop 实际加载的那个（`dsh.profile.bundles` 变更需重启）、插件目录已 `node scripts/build.mjs` 且由 `plugin_manager` 安装/启用到该 profile。
+4. **（必需）与隔离的终端组共享 `terminals` 隔离域**：`@deepseek-ai/dsh-experimental-terminal-bundle` 把 `@deepseek-ai/dsh-terminal`（提供 `ctx.terminals`）插在一个 `isolate: { terminals: true }` 的组里（Cordis 的 LocalRealm，只对组内子插件可见）。`dsh-graceful-terminal` 是 profile 顶层的独立条目（组外），所以看不到组的 `ctx.terminals`：`term_session` 不会注册、`term_run(persist: true)` 直接失败。修复是在 profile `cordis.patch.yml`（patch 层的目标 id 已存在时，覆盖可写任意字段）让两者使用同一个**字符串** isolate 标签（Cordis 的 GlobalRealm，同标签即同一隔离域；组外其他插件仍看不到）：
+   ```yaml
+   - id: graceful-terminal
+     name: dsh-graceful-terminal
+     isolate:
+       terminals: graceful-terminal-terminals
+     config:
+       enablePersistent: true
+   - id: optional-persistent-terminals
+     isolate:
+       terminals: graceful-terminal-terminals
+   ```
+   等价替代：用 patch 的 `insert` 把 `dsh-graceful-terminal` 插入 `optional-persistent-terminals` 组，并把顶层 `graceful-terminal` 条目 `disabled: true`（组内子条目继承组 isolate 域）。
 
-> 说明：本工作区没有实际启用该 bundle 做真实 PTY 端到端验证（会改动你的 profile 并需重启 Desktop）；上述步骤与包内 README 一致，插件侧的单测（假 `ctx.terminals`）与宿主 schema 校验已覆盖。
+5. **验证**：**完全退出并重启 Desktop**（不重载插件不行）后新建会话，`term_state` 的 `terminals` 非空、`persistent.enabled` 为 `true`；调用 `term_session(action: "list")` 应返回列表；`term_run(description, command: "cd ...", persist: true)` 后再一次 `persist: true` 的 `term_run` 应保留 cwd。若未生效：确认 profile 是 Desktop 实际加载的那个、profile `cordis.patch.yml` 里两处 `isolate.terminals` 写的是同一标签、插件目录已 `node scripts/build.mjs` 且由 `plugin_manager` 安装/启用到该 profile。
+
+> 说明：以上面 3 步的隔离域共享是必要的；否则启用终端 bundle 后 `term_session` 与 `persist: true` 仍不可用（实测，见 IMPLEMENTATION-NOTES.md）。
 ## 工具一览（已实现）
 
 | 工具 | 说明 |
@@ -113,4 +127,4 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - 脚本解释器默认取 PATH 上的 `python`/`node`（Windows 上 `python` 可能是旧版 PATH 项），可用 `pythonPath`/`nodePath` 指定；探针失败返回 `SCRIPT_RUNTIME_UNAVAILABLE`，不回退 shell。
 - 持久 shell（`enablePersistent: true`）依赖宿主 `ctx.terminals` 的后端（默认 `shell`，`terminalBackendType` 可选其它已注册类型）；当前 Desktop 0.2.2 组合未挂载终端服务。官方 `@deepseek-ai/dsh-experimental-terminal-bundle`（已在安装内，默认隐藏）插入 `@deepseek-ai/dsh-terminal`、`dsh-terminal-panel`、`dsh-tool-terminal`；在 profile 启用该 bundle 并重启后，`ctx.terminals` 才可用（`term_session` 同时出现）。也可在组合里另挂 `@deepseek-ai/dsh-terminal` 与 shell 后端。`persist` 仅用于 `language: "shell"` 的前景调用（与脚本、`run_in_background`、`stdin` 互斥）。启动时 init 按方言选择：bash 发 `stty -echo; set +H`，pwsh 发 `$ProgressPreference = 'SilentlyContinue'`（pwsh 回显的包装行由插件剥离，命令经单行 `Invoke-Expression` 包装，退出码取 `$LASTEXITCODE`）。pwsh 持久 shell 未在真实终端实测；`dsh-terminal-bash` 的 `shellDialect` 默认恒为 `bash`（Windows 也如此），若后端未显式配置 `pwsh` 而插件按平台推断为 `pwsh`，两者方言会不一致。持久 shell 已声明的变量名未在 `term_state` 单独列出。
 - 真实宿主验证（Desktop 0.2.2-rc.5）记录在 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8；未在真实会话中实测的项已在该节列出。
-- `term_session` 依赖宿主 `ctx.terminals`（`@deepseek-ai/dsh-tool-terminal`）；未挂载该服务时工具不注册（`enableSessions: "auto"`），`ctx.inject` 会在服务（含晚于插件加载的挂载）可用后自动注册；启用方式见本文件「启用步骤」节。需要时在组合里挂载终端工具包，或设 `enableSessions: "always"` 让加载显式失败。未对真实 PTY 做端到端验证，仅用假终端服务做单测与宿主 schema 校验。
+- `term_session` 依赖宿主 `ctx.terminals`（`@deepseek-ai/dsh-tool-terminal`）；未挂载该服务时工具不注册（`enableSessions: "auto"`），`ctx.inject` 会在服务（含晚于插件加载的挂载）可用后自动注册；若用官方 `@deepseek-ai/dsh-experimental-terminal-bundle` 挂载，该服务位于 `isolate: { terminals: true }` 的组内，须按「启用步骤」第 4 步在 profile `cordis.patch.yml` 中与组共享同一 `terminals` 隔离标签，否则组外插件永远看不到它（`term_run(persist: true)` 同受影响）。需要时在组合里挂载终端工具包，或设 `enableSessions: "always"` 让加载显式失败。未对真实 PTY 做端到端验证，仅用假终端服务做单测与宿主 schema 校验。

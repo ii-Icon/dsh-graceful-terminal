@@ -225,7 +225,8 @@ GracefulTerminal 插件（Host 半）
    优先用 DSH 工具/CLI 改 profile 选择（`plugin_manager` 的 `set_bundle`，或退出 Desktop 后用 `dsh plugin --profile <name> add @deepseek-ai/dsh-experimental-terminal-bundle`）；Desktop profile 由 Electron 独占，运行中管理命令会被拒绝。该 bundle 在插件管理器 `HIDDEN_BUNDLES` 中，`list_bundles` 可能看不到，此时按该包 README 写明的方式编辑 `dsh.profile.bundles` 并重启。插件自身不读写 profile 的 `cordis.patch.yml`（规范 §4）。
 2. **开启插件持久 shell**：`enablePersistent` 默认 `false`。在 profile `cordis.patch.yml`（或 `--patch` overlay）按插件行 id `graceful-terminal` 写 `config: { enablePersistent: true }`，或在插件配置 UI 修改。覆盖时 config 整体替换、不深合并，需重述全部要改的字段。
 3. **方言与后端**：持久 shell 的后端类型由 `terminalBackendType` 配置（默认 `shell`，须已注册）；方言取宿主 `shell` 服务的 `program.dialect`（Windows 若宿主用 bash 则用 bash）。`@deepseek-ai/dsh-terminal-bash` 的 `shellDialect` 默认恒为 `bash`（Windows 也如此），`preferredShells` 只影响侧栏终端的壳选择；若需要 pwsh 方言的持久 shell，应在补丁层按 id 覆盖相应行（`config` 整体替换）。
-4. **边界**：bundle 启用后改变运行中会话的工具列表（新增 `terminal_*`），会令其已缓存请求前缀失效一次（bundle README 所述）。`enablePersistent` 与 `enableSessions` 依赖同一个 `ctx.terminals` 服务。真实 PTY 端到端与 pwsh 持久 shell 尚未在本工作区实测，现有验证为假 `ctx.terminals` 单测与宿主 schema 校验。
+4. **与隔离组共享 `terminals` 隔离域（必需）**：该组带 `isolate: { terminals: true }`，`ctx.terminals` 只对组内子插件可见；本插件是 profile 顶层条目（组外），必须让两者使用同一个字符串 isolate 标签才能看到同一 `terminals` 实例（profile `cordis.patch.yml` 覆盖 `graceful-terminal` 与 `optional-persistent-terminals` 的 `isolate: { terminals: graceful-terminal-terminals }`；或把插件条目 `insert` 进组并禁用顶层条目）。这是 Cordis 的 LocalRealm（`true`，按 entry id）与 GlobalRealm（字符串标签，同标签共享）之别。组外其他插件仍看不到该实例。
+5. **边界**：bundle 启用后改变运行中会话的工具列表（新增 `terminal_*`），会令其已缓存请求前缀失效一次（bundle README 所述）。`enablePersistent` 与 `enableSessions` 依赖同一个 `ctx.terminals` 服务。真实 PTY 端到端与 pwsh 持久 shell 尚未在本工作区实测，现有验证为假 `ctx.terminals` 单测与宿主 schema 校验。
 ### 3.9 与宿主工具的边界与风险
 
 | 风险 | 说明 | 应对 |
