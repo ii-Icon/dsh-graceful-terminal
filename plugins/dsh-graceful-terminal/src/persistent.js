@@ -341,6 +341,11 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     let fallback = '';
     let fallbackTruncated = false;
     let viewport = '';
+    // The host terminal screen is the source of truth: a command that finishes
+    // within the host's prompt-silence threshold never completes a send wait,
+    // so the send result carries no viewport or delta. Each poll parses the
+    // markers from the terminal screen (status line required), not from the
+    // send result alone.
     try {
       while (true) {
         if (exec.signal?.aborted === true) {
@@ -387,29 +392,28 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
           await reset(owner, 'persistent shell command aborted');
           throw new ToolAbortedError(exec.signal.reason);
         }
-        if (latest.text.includes(marker.end)) {
-          const complete = commandOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker);
-          if (complete !== undefined) {
-            if (complete.cwd !== undefined) shell.cwd = complete.cwd;
-            const ok = complete.exitCode === 0;
-            return {
-              kind: 'foreground',
-              ok,
-              exit_code: complete.exitCode,
-              signal: null,
-              timed_out: false,
-              killed: false,
-              duration_ms: Date.now() - started,
-              shell: dialect,
-              language: 'shell',
-              cwd: shell.cwd,
-              timeout_ms: request.timeoutMs,
-              stdout: complete.text,
-              stderr: '',
-              persistent: true,
-              ...(complete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
-            };
-          }
+        const scrollback = bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text);
+        const complete = commandOutput(scrollback, marker);
+        if (complete !== undefined) {
+          if (complete.cwd !== undefined) shell.cwd = complete.cwd;
+          const ok = complete.exitCode === 0;
+          return {
+            kind: 'foreground',
+            ok,
+            exit_code: complete.exitCode,
+            signal: null,
+            timed_out: false,
+            killed: false,
+            duration_ms: Date.now() - started,
+            shell: dialect,
+            language: 'shell',
+            cwd: shell.cwd,
+            timeout_ms: request.timeoutMs,
+            stdout: complete.text,
+            stderr: '',
+            persistent: true,
+            ...(complete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
+          };
         }
         if (Date.now() >= deadline) {
           const partial = partialOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker, fallback, fallbackTruncated);
@@ -475,37 +479,10 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
             firstPoll = false;
             await pause(INTERACTIVE_GRACE_MS);
             const afterGrace = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
-            if (afterGrace.text.includes(marker.end)) {
-              const complete = commandOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, afterGrace).text), marker);
-              if (complete !== undefined) {
-                return {
-                  kind: 'foreground',
-                  ok: complete.exitCode === 0,
-                  exit_code: complete.exitCode,
-                  signal: null,
-                  timed_out: false,
-                  killed: false,
-                  duration_ms: Date.now() - started,
-                  shell: dialect,
-                  language: 'shell',
-                  cwd: shell.cwd,
-                  timeout_ms: request.timeoutMs,
-                  stdout: complete.text,
-                  stderr: '',
-                  persistent: true,
-                  ...(complete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
-                };
-              }
-            }
-            continue;
-          }
-          // The command may have finished between polls; check the markers before
-          // treating the wait as an interactive prompt, and give the host a short
-          // grace period when the markers are still in flight.
-          const settled = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
-          if (settled.text.includes(marker.end)) {
-            const complete = commandOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, settled).text), marker);
+            const afterGraceText = bodyOutput(retainedScrollback(terminals, owner, shell.id, afterGrace).text);
+            const complete = commandOutput(afterGraceText, marker);
             if (complete !== undefined) {
+              if (complete.cwd !== undefined) shell.cwd = complete.cwd;
               return {
                 kind: 'foreground',
                 ok: complete.exitCode === 0,
@@ -524,6 +501,33 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
                 ...(complete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
               };
             }
+            continue;
+          }
+          // The command may have finished between polls; check the markers before
+          // treating the wait as an interactive prompt, and give the host a short
+          // grace period when the markers are still in flight.
+          const settled = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+          const settledText = bodyOutput(retainedScrollback(terminals, owner, shell.id, settled).text);
+          const settledComplete = commandOutput(settledText, marker);
+          if (settledComplete !== undefined) {
+            if (settledComplete.cwd !== undefined) shell.cwd = settledComplete.cwd;
+            return {
+              kind: 'foreground',
+              ok: settledComplete.exitCode === 0,
+              exit_code: settledComplete.exitCode,
+              signal: null,
+              timed_out: false,
+              killed: false,
+              duration_ms: Date.now() - started,
+              shell: dialect,
+              language: 'shell',
+              cwd: shell.cwd,
+              timeout_ms: request.timeoutMs,
+              stdout: settledComplete.text,
+              stderr: '',
+              persistent: true,
+              ...(settledComplete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
+            };
           }
           const partial = partialOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker, fallback, fallbackTruncated);
           return {

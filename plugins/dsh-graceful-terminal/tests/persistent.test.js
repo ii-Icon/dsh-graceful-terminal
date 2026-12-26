@@ -359,6 +359,38 @@ test('persistent registry strips the echoed pwsh wrapper and keeps the command o
   await registry.dispose();
 });
 
+test('persistent shell completes on markers even when the host send reports stdin_read with no viewport', async () => {
+  // Reproduces a finished command whose send hit the host's prompt-silence
+  // threshold: waitReason is stdin_read, viewport is empty, and the markers
+  // are only visible in the terminal screen read after the send settles.
+  const terminals = makeTerminals([
+    { scrollback: '' },
+    { scrollback: '' },
+    { scrollback: '', waitReason: 'stdin_read', viewport: '' },
+    {},
+  ]);
+  const registry = createPersistentRegistry(makeCtx(terminals), { config: resolveConfig({ enablePersistent: true }), dialect: 'pwsh' });
+  const original = terminals.startSend;
+  let commandIndex = 0;
+  terminals.startSend = (owner, id, request) => {
+    const operation = original(owner, id, request);
+    if (request.text !== '' && request.text !== startupLine('pwsh')) {
+      commandIndex += 1;
+      const marker = markersFrom(request.text);
+      terminals.setScrollback(`${request.text}\r\n${marker.start}\r\nD:\\Work\\scratch\r\n${marker.end}0\r\n${CWD_MARKER}D:\\Work\\scratch\r\nPS D:\\Work\\scratch> `);
+    }
+    return operation;
+  };
+  const result = await registry.run(agent, 'Set-Location scratch; pwd', { timeoutMs: 1000 }, makeExec(agent));
+  assert.equal(result.ok, true);
+  assert.equal(result.exit_code, 0);
+  assert.equal(result.stdout, 'D:\\Work\\scratch');
+  assert.equal(result.cwd, 'D:\\Work\\scratch');
+  assert.equal(commandIndex, 1);
+  assert.deepEqual(registry.state(agent), { session_id: 't-1', cwd: 'D:\\Work\\scratch' });
+  await registry.dispose();
+});
+
 test('persistent registry keeps the shell on an interactive prompt and tells the model', async () => {
   const terminals = makeTerminals([{ scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '', waitReason: 'stdin_read' }]);
   terminals.preserve = true;
