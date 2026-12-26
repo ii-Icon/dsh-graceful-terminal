@@ -187,6 +187,7 @@ function pause(ms) {
  * @returns {{ run: (owner: object, command: string, request: { timeoutMs: number, cwd?: string, signal?: AbortSignal }, exec: object) => Promise<object>, state: (owner: object) => object | undefined, reset: (owner: object, reason: string) => Promise<void>, dispose: () => Promise<void> }} registry.
  */
 export function createPersistentRegistry(ctx, { config, dialect }) {
+  const backendType = config.terminalBackendType ?? 'shell';
   /** @type {Map<object, { id: string, cwd: string, resetReason: string | null, busy: boolean }>} */
   const shells = new Map();
   /** @type {Map<object, Promise<unknown>>} */
@@ -217,12 +218,12 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     if (terminals === undefined) {
       throw new ToolContextUnavailableError('persistent shell requires the host terminal service (ctx.terminals); mount @deepseek-ai/dsh-terminal and a shell backend, or use term_run without persist');
     }
-    if (terminals.listBackends !== undefined && !terminals.listBackends().includes('shell')) {
-      throw new ToolContextUnavailableError('persistent shell requires a registered "shell" terminal backend; mount one or use term_run without persist');
+    if (terminals.listBackends !== undefined && !terminals.listBackends().includes(backendType)) {
+      throw new ToolContextUnavailableError(`persistent shell requires a registered "${backendType}" terminal backend; mount one or use term_run without persist`);
     }
     let spawned;
     try {
-      spawned = await terminals.spawn(owner, { type: 'shell', ...(cwd !== undefined ? { cwd } : {}) }, signal);
+      spawned = await terminals.spawn(owner, { type: backendType, ...(cwd !== undefined ? { cwd } : {}) }, signal);
     } catch (error) {
       throw mapTerminalError(error);
     }

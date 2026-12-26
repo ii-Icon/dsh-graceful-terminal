@@ -8,7 +8,7 @@
 
 const TOOL_NAME = /^[a-z][a-z0-9_]*$/;
 
-/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean }>} */
+/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, terminalBackendType: string }>} */
 export const DEFAULT_CONFIG = Object.freeze({
   defaultTimeoutMs: 120000,
   maxTimeoutMs: 600000,
@@ -20,6 +20,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   pumpIntervalMs: 250,
   enableSessions: 'auto',
   enablePersistent: false,
+  terminalBackendType: 'shell',
 });
 
 /**
@@ -76,6 +77,10 @@ export function resolveConfig(raw) {
   if (typeof enablePersistent !== 'boolean') {
     throw new Error(`dsh-graceful-terminal: enablePersistent must be a boolean, got ${JSON.stringify(enablePersistent)}`);
   }
+  const terminalBackendType = input.terminalBackendType ?? DEFAULT_CONFIG.terminalBackendType;
+  if (typeof terminalBackendType !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(terminalBackendType)) {
+    throw new Error(`dsh-graceful-terminal: terminalBackendType must be a terminal backend type name, got ${JSON.stringify(terminalBackendType)}`);
+  }
   return {
     defaultTimeoutMs,
     maxTimeoutMs,
@@ -87,6 +92,7 @@ export function resolveConfig(raw) {
     pumpIntervalMs: pickNumber('pumpIntervalMs', 10, true),
     enableSessions,
     enablePersistent,
+    terminalBackendType,
   };
 }
 

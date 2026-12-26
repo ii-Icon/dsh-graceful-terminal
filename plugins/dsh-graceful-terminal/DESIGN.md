@@ -209,6 +209,7 @@ GracefulTerminal 插件（Host 半）
 | `defaultTimeoutMs` | 获得执行器的 `timeoutMs` 默认值（不覆盖执行器） | 仅仅作为工具描述中展示的默认值；实际上限仍由执行器裁剪 |
 | `pageSizeBytes` | 16384 | `term_output` 分页读取的单页上限（受执行器溢出上限约束） |
 | `enablePersistent` | false | 是否向模型提供持久 shell 选项 |
+| `terminalBackendType` | `shell` | 持久 shell 使用的 `ctx.terminals` 后端类型（必须是已注册后端之一） |
 | `enableSessions` | auto | `auto` = 若 `ctx.terminals` 已挂载则提供 `term_session`；`always` 要求它，否则加载失败 |
 | `guide` | true | 是否注册 system prompt 指导 section |
 | `disableHostTools` | `["bash", "pwsh"]` | 要隐藏的宿主工具名（仅限 `bash`/`pwsh`）；默认隐藏一次性宿主工具，设 `[]` 恢复共存 |

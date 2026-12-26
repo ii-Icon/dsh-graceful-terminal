@@ -17,6 +17,7 @@ test('resolveConfig accepts valid overrides', () => {
     nodePath: '',
     pumpIntervalMs: 50,
     enableSessions: 'always',
+    terminalBackendType: 'pty',
   });
   assert.equal(resolved.defaultTimeoutMs, 5000);
   assert.equal(resolved.maxTimeoutMs, 5000);
@@ -27,6 +28,7 @@ test('resolveConfig accepts valid overrides', () => {
   assert.equal(resolved.nodePath, undefined);
   assert.equal(resolved.pumpIntervalMs, 50);
   assert.equal(resolved.enableSessions, 'always');
+  assert.equal(resolved.terminalBackendType, 'pty');
 });
 
 test('resolveConfig rejects invalid values with readable messages', () => {
@@ -43,6 +45,8 @@ test('resolveConfig rejects invalid values with readable messages', () => {
   assert.throws(() => resolveConfig({ pythonPath: 42 }), /pythonPath must be a string path/);
   assert.throws(() => resolveConfig({ pumpIntervalMs: 5 }), /pumpIntervalMs must be an integer >= 10/);
   assert.throws(() => resolveConfig({ enableSessions: 'sometimes' }), /enableSessions must be "auto", "always", or "never"/);
+  assert.throws(() => resolveConfig({ terminalBackendType: 'Shell' }), /terminalBackendType must be a terminal backend type name/);
+  assert.throws(() => resolveConfig({ terminalBackendType: '' }), /terminalBackendType must be a terminal backend type name/);
 });
 
 test('Config implements the Standard Schema contract', () => {

@@ -377,6 +377,28 @@ test('persistent registry rejects a missing terminal service and a missing shell
   );
 });
 
+test('persistent registry spawns the configured backend type', async () => {
+  const terminals = makeTerminals([{ scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '' }, {}]);
+  // A backend that is not "shell" must satisfy the configured type, not the default.
+  terminals.listBackends = () => ['pty'];
+  const registry = createPersistentRegistry(makeCtx(terminals), {
+    config: resolveConfig({ enablePersistent: true, terminalBackendType: 'pty' }),
+    dialect: 'bash',
+  });
+  const original = terminals.startSend;
+  terminals.startSend = (owner, id, request) => {
+    const operation = original(owner, id, request);
+    if (request.text !== '' && request.text !== startupLine('bash')) {
+      const marker = markersFrom(request.text);
+      terminals.setScrollback(`${marker.start}\nready\n${marker.end}0\n`);
+    }
+    return operation;
+  };
+  const result = await registry.run(agent, 'echo ready', { timeoutMs: 1000 }, makeExec(agent));
+  assert.equal(result.ok, true);
+  assert.equal(terminals.calls.spawn[0].request.type, 'pty');
+});
+
 function violationsOf(args) {
   return validateRunArgs(args).violations;
 }
