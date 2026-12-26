@@ -10,7 +10,7 @@ import { CursorUnknownError, HarnessError, SandboxEscalationError, ScriptRuntime
 import { jobDeltaText, startAttachedJob } from './jobs.js';
 import { PageStore } from './pages.js';
 import { presentRunCall, presentRunResult, renderOutputPage, renderRunResult, renderState } from './render.js';
-import { assertScriptRuntime, executableFor } from './runtime.js';
+import { assertScriptRuntime, executableFor, shellDialectOf } from './runtime.js';
 import { scriptPrologue } from './scripts.js';
 import { ESCALATION_TARGETS, approveEscalation, buildShellRequest, ensureSessionCwd, escalationAvailable, mapAbort, resolveSandboxPolicy, resolveWorkdir, sandboxModeOf, summarizeResult, validateEscalationArgs } from './shell.js';
 
@@ -475,7 +475,7 @@ async function runTerm(ctx, config, pages, args, exec, persistent) {
   }
   if (timeoutMs <= 0) throw new ToolArgsError([`$.timeout: must be a positive number, got ${JSON.stringify(args.timeout)}`]);
   const sessionCwd = await ensureSessionCwd(ctx, exec);
-  const shellDialect = shell.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash');
+  const shellDialect = shellDialectOf(shell);
   const prologue = language === 'shell'
     ? undefined
     : scriptPrologue(language, shellDialect, executableFor(config, language), args.script ?? '');

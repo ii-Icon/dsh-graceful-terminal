@@ -52,13 +52,28 @@ export function probeCommand(executable, dialect) {
  * @param {'python' | 'node'} language script language.
  * @returns {Promise<string>} the executable to use on stdin.
  */
+/**
+ * Resolve the shell dialect the host shell executor runs. The executor's
+ * resolved program dialect is authoritative: a composition on Windows can run
+ * a bash shell (and the terminal backend defaults to bash on every platform).
+ * Only when the shell service exposes no program dialect is the platform
+ * convention used as a fallback.
+ * @param {object | undefined} shell host shell executor service.
+ * @returns {'bash' | 'pwsh'} dialect.
+ */
+export function shellDialectOf(shell) {
+  const dialect = shell?.program?.dialect;
+  if (dialect === 'bash' || dialect === 'pwsh') return dialect;
+  return process.platform === 'win32' ? 'pwsh' : 'bash';
+}
+
 export async function assertScriptRuntime(ctx, config, language) {
   const shell = ctx.get('shell');
   if (shell === undefined) {
     throw new ToolContextUnavailableError('script runs require the shell executor service (load @deepseek-ai/dsh-shell in this composition)');
   }
   const executable = executableFor(config, language);
-  const dialect = shell.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash');
+  const dialect = shellDialectOf(shell);
   const program = language === 'node' ? 'node' : 'python';
   let exitCode = null;
   let stderr = '';

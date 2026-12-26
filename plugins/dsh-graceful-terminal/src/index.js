@@ -10,6 +10,7 @@
 import { Config, resolveConfig } from './config.js';
 import { PageStore } from './pages.js';
 import { createPersistentRegistry } from './persistent.js';
+import { shellDialectOf } from './runtime.js';
 import { createSessionTool } from './sessions.js';
 import { createOutputTool, createRunTool, createStateTool } from './tools.js';
 
@@ -75,7 +76,7 @@ export function apply(ctx, rawConfig) {
   // Persistent shell (L2): one PTY-backed shell per agent, kept only when the
   // operator turns it on; every timeout, cancellation, or shell exit resets it.
   const persistent = config.enablePersistent === true
-    ? createPersistentRegistry(ctx, { config, dialect: ctx.get('shell')?.program?.dialect ?? (process.platform === 'win32' ? 'pwsh' : 'bash') })
+    ? createPersistentRegistry(ctx, { config, dialect: shellDialectOf(ctx.get('shell')) })
     : undefined;
   if (persistent !== undefined) {
     ctx.effect(() => () => { void persistent.dispose(); });

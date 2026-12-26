@@ -420,6 +420,18 @@ test('term_run pwsh scripts embed the body in the command and exit with the inte
   assert.match(shell.calls[1].command, /^if \(-not \(Get-Command -Name 'node' -ErrorAction SilentlyContinue\)\).*exit 127 \}; \$__dsh_script = @'\nconsole\.log\(''it''''s''\)\n'@; \$__dsh_script \| & 'node' -; exit \$LASTEXITCODE$/);
 });
 
+test('term_run prefers the resolved shell program dialect over the platform convention', async () => {
+  const shell = makeShell(hostResult({ exitCode: 0 }), { dialect: 'bash' });
+  const ctx = makeCtx({ shell });
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  await tool.execute({ description, command: 'node -e "process.exit(3)"' }, makeExec(undefined));
+  assert.equal(shell.calls[0].command.includes('exit $LASTEXITCODE'), false);
+  const pwshShell = makeShell(hostResult({ exitCode: 0 }), { dialect: 'pwsh' });
+  const pwshTool = createRunTool({ ctx: makeCtx({ shell: pwshShell }), config: resolveConfig({}), pages: new PageStore() });
+  await pwshTool.execute({ description, command: 'node -e "process.exit(3)"' }, makeExec(undefined));
+  assert.equal(pwshShell.calls[0].command.endsWith('exit $LASTEXITCODE'), true);
+});
+
 test('term_run pwsh shell commands propagate the native exit status', async () => {
   const shell = makeShell(hostResult({ exitCode: 3 }), { dialect: 'pwsh' });
   const ctx = makeCtx({ shell });
