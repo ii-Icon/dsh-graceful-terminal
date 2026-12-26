@@ -44,15 +44,6 @@ export function probeCommand(executable, dialect) {
 }
 
 /**
- * Probe that an interpreter starts: run `<program> --version` through the
- * host shell. A missing program, a non-zero exit, or a spawn failure all
- * surface as unavailable.
- * @param {object} ctx plugin context.
- * @param {object} config resolved plugin configuration.
- * @param {'python' | 'node'} language script language.
- * @returns {Promise<string>} the executable to use on stdin.
- */
-/**
  * Resolve the shell dialect the host shell executor runs. The executor's
  * resolved program dialect is authoritative: a composition on Windows can run
  * a bash shell (and the terminal backend defaults to bash on every platform).
@@ -67,7 +58,19 @@ export function shellDialectOf(shell) {
   return process.platform === 'win32' ? 'pwsh' : 'bash';
 }
 
-export async function assertScriptRuntime(ctx, config, language) {
+/**
+ * Probe that an interpreter starts: run `<program> --version` through the
+ * host shell. A missing program, a non-zero exit, or a spawn failure all
+ * surface as unavailable. The host shell executor requires a working
+ * directory, so the probe resolves the session working directory (read-only)
+ * or falls back to the host's boot directory.
+ * @param {object} ctx plugin context.
+ * @param {object} config resolved plugin configuration.
+ * @param {'python' | 'node'} language script language.
+ * @param {string | undefined} workdir session working directory.
+ * @returns {Promise<string>} the executable to use on stdin.
+ */
+export async function assertScriptRuntime(ctx, config, language, workdir) {
   const shell = ctx.get('shell');
   if (shell === undefined) {
     throw new ToolContextUnavailableError('script runs require the shell executor service (load @deepseek-ai/dsh-shell in this composition)');
@@ -78,12 +81,13 @@ export async function assertScriptRuntime(ctx, config, language) {
   let exitCode = null;
   let stderr = '';
   try {
-    const spec = shell.resolve({
+    const request = {
       command: probeCommand(executable, dialect),
       timeoutMs: 5000,
       onExpiry: 'kill',
       stdoutMaxBytes: 2048,
-    });
+    };
+    const spec = shell.resolve(workdir !== undefined ? { ...request, workdir } : request);
     const result = await (await shell.execute(spec)).result();
     exitCode = result.exitCode;
     stderr = result.stderr?.text ?? '';

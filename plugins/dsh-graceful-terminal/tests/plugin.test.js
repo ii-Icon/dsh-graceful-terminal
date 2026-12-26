@@ -450,6 +450,19 @@ test('term_run reports SCRIPT_RUNTIME_UNAVAILABLE when the interpreter probe fai
   );
 });
 
+test('term_run passes the session working directory to the interpreter probe', async () => {
+  const shell = makeShell((spec) => (spec.command.includes('--version')
+    ? hostResult({ stdout: { text: 'Python 3.12\n', truncated: false } })
+    : hostResult({ stdout: { text: '1\n', truncated: false } })));
+  const ctx = makeCtx({ shell, workingDirectory: { ensure: () => Promise.resolve('/work/session') } });
+  const tool = createRunTool({ ctx, config: resolveConfig({}), pages: new PageStore() });
+  const agent = { id: 'session-1' };
+  const result = await tool.execute({ description, language: 'python', script: 'print(1)' }, makeExec(agent));
+  assert.equal(result.ok, true);
+  assert.equal(shell.calls[0].command.includes('--version'), true);
+  assert.equal(shell.calls[0].workdir, '/work/session');
+});
+
 test('script prologues and probes are dialect specific', () => {
   assert.equal(quoteProgram("C:\\Program Files\\it's\\node.exe", 'pwsh'), "'C:\\Program Files\\it''s\\node.exe'");
   assert.equal(quoteProgram("/it's/node", 'bash'), "'/it'\\''s/node'");

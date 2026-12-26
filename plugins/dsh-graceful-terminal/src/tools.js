@@ -479,7 +479,7 @@ async function runTerm(ctx, config, pages, args, exec, persistent) {
   const prologue = language === 'shell'
     ? undefined
     : scriptPrologue(language, shellDialect, executableFor(config, language), args.script ?? '');
-  if (language !== 'shell') await assertScriptRuntime(ctx, config, language);
+  if (language !== 'shell') await assertScriptRuntime(ctx, config, language, sessionCwd);
   const request = await buildShellRequest(ctx, {
     ...args,
     dialect: shellDialect,
