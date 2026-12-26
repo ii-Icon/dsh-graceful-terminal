@@ -151,7 +151,8 @@ function wrapWithMarkers(terminals, _waitReason, body, exitCode, cwd) {
     const operation = original(owner, id, request);
     if (request.text !== '' && request.text !== startupLine('bash')) {
       const marker = markersFrom(request.text);
-      terminals.setScrollback(`${marker.start}\n${body}\n${marker.end}${exitCode}\n${cwd === undefined ? '' : `${CWD_MARKER}${cwd}\n`}`);
+      const cwdLine = cwd === undefined ? `${CWD_MARKER}/work/project\n` : `${CWD_MARKER}${cwd}\n`;
+      terminals.setScrollback(`${marker.start}\n${body}\n${marker.end}${exitCode}\n${cwdLine}$ `);
     }
     return operation;
   };
@@ -186,10 +187,12 @@ test('wrapPersistentCommand brackets the command and prints its exit status in b
 
 test('commandOutput extracts the body and exit status and flags a dropped start marker', () => {
   const text = `noise\n${MARKER.start}\nhello\nworld\n${MARKER.end}3\n`;
-  assert.deepEqual(commandOutput(text, MARKER), { text: 'hello\nworld', incomplete: false, exitCode: 3 });
-  assert.deepEqual(commandOutput(`${MARKER.start}\nhi\n${MARKER.end}0\n${CWD_MARKER}/new/dir\n`, MARKER), { text: 'hi', incomplete: false, exitCode: 0, cwd: '/new/dir' });
-  assert.deepEqual(commandOutput(`${MARKER.start}\n\n${MARKER.end}2\n${CWD_MARKER}/elsewhere\n`, MARKER), { text: '', incomplete: false, exitCode: 2, cwd: '/elsewhere' });
-  assert.deepEqual(commandOutput(`${MARKER.end}3  \n`, MARKER), { text: '', incomplete: true, exitCode: 3 });
+  assert.deepEqual(commandOutput(text, MARKER), { text: 'hello\nworld', incomplete: false, complete: false, exitCode: 3 });
+  assert.deepEqual(commandOutput(`${MARKER.start}\nhi\n${MARKER.end}0\n${CWD_MARKER}/new/dir\n$ `, MARKER), { text: 'hi', incomplete: false, complete: true, exitCode: 0, cwd: '/new/dir' });
+  // The cwd line without the shell prompt is a half-rendered screen.
+  assert.deepEqual(commandOutput(`${MARKER.start}\nhi\n${MARKER.end}0\n${CWD_MARKER}/new/dir\n`, MARKER), { text: 'hi', incomplete: false, complete: false, exitCode: 0, cwd: '/new/dir' });
+  assert.deepEqual(commandOutput(`${MARKER.start}\n\n${MARKER.end}2\n${CWD_MARKER}/elsewhere\r\nPS> `, MARKER), { text: '', incomplete: false, complete: true, exitCode: 2, cwd: '/elsewhere' });
+  assert.deepEqual(commandOutput(`${MARKER.end}3  \n`, MARKER), { text: '', incomplete: true, complete: false, exitCode: 3 });
   assert.equal(commandOutput(`noise\n${MARKER.end}0\n`, MARKER)?.incomplete, true);
   assert.equal(commandOutput('no end marker', MARKER), undefined);
   assert.equal(commandOutput(`${MARKER.end}not-a-number`, MARKER), undefined);
@@ -346,7 +349,7 @@ test('persistent registry strips the echoed pwsh wrapper and keeps the command o
     if (request.text !== '' && request.text !== startupLine('pwsh') && !marked) {
       marked = true;
       const marker = markersFrom(request.text);
-      terminals.setScrollback(`${request.text}\r\n${marker.start}\r\nhello from pwsh\r\n${marker.end}0 \r\n${CWD_MARKER}C:\\work\\pwsh\r\n`);
+      terminals.setScrollback(`${request.text}\r\n${marker.start}\r\nhello from pwsh\r\n${marker.end}0 \r\n${CWD_MARKER}C:\\work\\pwsh\r\nPS C:\\work\\pwsh> `);
     }
     return operation;
   };
@@ -444,7 +447,7 @@ test('persistent registry spawns the configured backend type', async () => {
     const operation = original(owner, id, request);
     if (request.text !== '' && request.text !== startupLine('bash')) {
       const marker = markersFrom(request.text);
-      terminals.setScrollback(`${marker.start}\nready\n${marker.end}0\n`);
+      terminals.setScrollback(`${marker.start}\nready\n${marker.end}0\n${CWD_MARKER}/work\n# `);
     }
     return operation;
   };

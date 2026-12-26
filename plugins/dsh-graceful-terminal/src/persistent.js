@@ -24,11 +24,16 @@ export const RESET_MESSAGE = 'The persistent shell was reset; the next persist c
 
 const INTERACTIVE_NOTE = 'the command stopped at an interactive prompt (stdin read); the shell is still running with the program waiting — use term_session for interactive programs, or send input to finish';
 
+const UNFINISHED_NOTE = 'the command finished (end marker found) but the terminal screen has not shown the shell prompt after it yet; the output shown is what was printed so far — the shell is still running';
+
 /** Prefix of the trailing line that carries the persistent shell's working directory after the command. */
 export const CWD_MARKER = '__DSH_GRACEFUL_CWD:';
 
 /** The host may report a normal command as idle (stdin_read) before its output arrives; wait this long for the markers before treating the wait as an interactive prompt. */
 const INTERACTIVE_GRACE_MS = 250;
+
+/** How many extra grace polls wait for a half-rendered baseline before it is accepted. */
+const BASELINE_RETRIES = 10;
 
 /**
  * Unique start/end markers for one command. The exit status is printed right
@@ -98,11 +103,17 @@ export function startupLine(dialect) {
   return dialect === 'pwsh' ? "$ProgressPreference = 'SilentlyContinue'" : 'stty -echo; set +H';
 }
 
+const PROMPT_AFTER_CWD_RE = /^[^\r\n]*[\r\n]+[^\r\n]*[>#%$]\s*$/;
+
 /**
  * Extract the captured output and exit status between markers.
+ * `complete` is false when the shell's next prompt has not been printed yet:
+ * the host can report `stdin_read` right after the command finished, before
+ * the prompt line lands in the scrollback. Returning the result then would
+ * freeze the first call's output and drop the working directory marker.
  * @param {string} text retained scrollback.
  * @param {{ start: string, end: string }} marker markers.
- * @returns {{ text: string, incomplete: boolean, exitCode: number, cwd?: string } | undefined} capture, or undefined when the end marker is missing.
+ * @returns {{ text: string, incomplete: boolean, complete: boolean, exitCode: number, cwd?: string } | undefined} capture, or undefined when the end marker is missing.
  */
 export function commandOutput(text, marker) {
   const end = text.lastIndexOf(marker.end);
@@ -114,14 +125,22 @@ export function commandOutput(text, marker) {
   // The wrapper prints the shell's working directory on the line after the
   // end marker; it is protocol output and must not reach the command's stdout.
   let cwd;
-  const cwdMatch = new RegExp(`^${CWD_MARKER}([^\\r\\n]*)`).exec(afterEnd.slice(statusMatch[0].length));
+  let complete = false;
+  const afterStatus = afterEnd.slice(statusMatch[0].length);
+  const cwdMatch = new RegExp(`^${CWD_MARKER}([^\\r\\n]*)`).exec(afterStatus);
   if (cwdMatch !== null && cwdMatch[1].length > 0) cwd = cwdMatch[1];
+  if (cwdMatch !== null) {
+    // The shell prompt follows the cwd line; without it the screen was read
+    // mid-flight (the host can report stdin_read before those lines render).
+    complete = PROMPT_AFTER_CWD_RE.test(afterStatus.slice(cwdMatch[0].length));
+  }
   const startMarker = text.lastIndexOf(marker.start, end);
   const start = startMarker < 0 ? 0 : startMarker + marker.start.length;
   const body = text.slice(start, end).replace(/^\r?\n/, '');
   return {
     text: body.replace(/(?:\r?\n)+$/, ''),
     incomplete: startMarker < 0,
+    complete,
     exitCode: Number(status),
     ...(cwd !== undefined ? { cwd } : {}),
   };
@@ -199,7 +218,7 @@ function pause(ms) {
  */
 export function createPersistentRegistry(ctx, { config, dialect }) {
   const backendType = config.terminalBackendType ?? 'shell';
-  /** @type {Map<object, { id: string, cwd: string, resetReason: string | null, busy: boolean }>} */
+  /** @type {Map<object, { id: string, cwd: string, resetReason: string | null, busy: boolean, incompleteText?: string }>} */
   const shells = new Map();
   /** @type {Map<object, Promise<unknown>>} */
   const queues = new Map();
@@ -336,6 +355,12 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     else request.signal?.addEventListener('abort', onAbort, { once: true });
     let first = true;
     let firstPoll = true;
+    // The command body is only complete once the end marker, the status line,
+    // the cwd line and the shell's next prompt are all in the scrollback. The
+    // host can report stdin_read a few milliseconds before those lines render;
+    // when that happens the first baseline read is retried instead of freezing
+    // an empty/partial capture (and dropping the cwd marker).
+    let baselineTries = 0;
     /** @type {object | undefined} */
     let operation;
     let fallback = '';
@@ -394,7 +419,9 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
         }
         const scrollback = bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text);
         const complete = commandOutput(scrollback, marker);
-        if (complete !== undefined) {
+        // A capture is only final once the shell's next prompt is visible too;
+        // until then (or until the grace period below) keep polling.
+        if (complete !== undefined && complete.complete) {
           if (complete.cwd !== undefined) shell.cwd = complete.cwd;
           const ok = complete.exitCode === 0;
           return {
@@ -478,15 +505,22 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
           if (firstPoll) {
             firstPoll = false;
             await pause(INTERACTIVE_GRACE_MS);
-            const afterGrace = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
-            const afterGraceText = bodyOutput(retainedScrollback(terminals, owner, shell.id, afterGrace).text);
-            const complete = commandOutput(afterGraceText, marker);
-            if (complete !== undefined) {
-              if (complete.cwd !== undefined) shell.cwd = complete.cwd;
+            // The grace read may land while the wrapper is still printing the
+            // status/cwd/prompt lines; retry a few times before giving up so a
+            // baseline capture is not frozen half-written.
+            if (complete !== undefined && !complete.complete && Date.now() < deadline) {
+              baselineTries += 1;
+              if (baselineTries <= BASELINE_RETRIES) continue;
+            }
+            const baseline = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+            const afterGraceText = bodyOutput(retainedScrollback(terminals, owner, shell.id, baseline).text);
+            const afterGraceComplete = commandOutput(afterGraceText, marker);
+            if (afterGraceComplete !== undefined && afterGraceComplete.complete) {
+              if (afterGraceComplete.cwd !== undefined) shell.cwd = afterGraceComplete.cwd;
               return {
                 kind: 'foreground',
-                ok: complete.exitCode === 0,
-                exit_code: complete.exitCode,
+                ok: afterGraceComplete.exitCode === 0,
+                exit_code: afterGraceComplete.exitCode,
                 signal: null,
                 timed_out: false,
                 killed: false,
@@ -495,12 +529,13 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
                 language: 'shell',
                 cwd: shell.cwd,
                 timeout_ms: request.timeoutMs,
-                stdout: complete.text,
+                stdout: afterGraceComplete.text,
                 stderr: '',
                 persistent: true,
-                ...(complete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
+                ...(afterGraceComplete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
               };
             }
+            if (afterGraceComplete !== undefined && afterGraceComplete.cwd !== undefined) shell.cwd = afterGraceComplete.cwd;
             continue;
           }
           // The command may have finished between polls; check the markers before
@@ -509,7 +544,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
           const settled = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
           const settledText = bodyOutput(retainedScrollback(terminals, owner, shell.id, settled).text);
           const settledComplete = commandOutput(settledText, marker);
-          if (settledComplete !== undefined) {
+          if (settledComplete !== undefined && settledComplete.complete) {
             if (settledComplete.cwd !== undefined) shell.cwd = settledComplete.cwd;
             return {
               kind: 'foreground',
@@ -545,7 +580,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
             stdout: partial.text,
             stderr: '',
             persistent: true,
-            note: INTERACTIVE_NOTE,
+            note: settledComplete !== undefined ? UNFINISHED_NOTE : INTERACTIVE_NOTE,
           };
         }
         await pause(POLL_INTERVAL_MS);
