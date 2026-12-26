@@ -142,12 +142,12 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 
 | 痛点 | 状态 | 实际做了什么 | 验证依据 / 边界 |
 |---|---|---|---|
-| A1 每次调用全新 shell | 部分解决 | L2 持久 shell：`enablePersistent: true` 时 `term_run(persist: true)` 为每个 Agent 保留一个持久 shell（`ctx.terminals` 的 `shell` 后端），`cd`/导出变量跨调用保留；`term_state` 新增 `persistent: { enabled, shell }`；一次性调用仍走宿主一次性执行器 | 持久语义与 reset 语义由 `tests/persistent.test.js` 覆盖（单测假终端）；默认关闭，需显式开启；当前 Desktop 0.2.2 组合未挂载 `ctx.terminals`，真实会话端到端未验证；仅 shell 命令可用（`persist` 与脚本/后台/`stdin` 互斥） |
+| A1 每次调用全新 shell | 部分解决 | L2 持久 shell：`enablePersistent: true` 时 `term_run(persist: true)` 为每个 Agent 保留一个持久 shell（`ctx.terminals` 的终端后端，默认 `shell`，`terminalBackendType` 可配），`cd`/导出变量跨调用保留；`term_state` 新增 `persistent: { enabled, shell }`；一次性调用仍走宿主一次性执行器 | 持久语义与 reset 语义由 `tests/persistent.test.js` 覆盖（单测假终端）；默认关闭，需显式开启；当前 Desktop 0.2.2 默认组合未挂载 `ctx.terminals`，启用 `@deepseek-ai/dsh-experimental-terminal-bundle` 并重启 profile 后才出现（步骤见 §3.8.1），真实会话端到端未验证；仅 shell 命令可用（`persist` 与脚本/后台/`stdin` 互斥） |
 | A2 输出靠猜 | 已解决 | `term_run` 返回结构化字段（`exit_code`/`signal`/`timed_out`/`killed`/`duration_ms`/`shell`/`language`/`cwd`/`timeout_ms`/`stdout`/`stderr`/`sandbox`），并渲染为紧凑首行 | `node -e "process.exit(3)"` → `failed exit code 3`；`python sys.exit(7)` → `exit code 7` 且 stdout/stderr 分块 |
 | A3 状态靠记 | 部分解决 | `term_state` 给出 `shell`、`session_cwd`、`persistent`、`jobs[...]`、`terminals[...]`、`env.dsh`（变量名，只列名不列值）与 `notes` | 实测输出 `shell: workspace-write`、`session cwd: …`、`DSH_* names: DSH_HOME … DSH_WEB_URL`、`session names: DSH_SESSION_ID`；`env.dsh` 依赖宿主 `shellEnv.list()`，缺失时回退内置 6 个名字并在 `notes` 说明；持久 shell 的已声明变量名未单独列出 |
-| A4 持久工具全有或全无 | 部分解决 | 持久 shell 的任何超时、取消、send 失败、shell 退出都会重置 shell 并在结果中标注 `reset: true`、`reset_reason` 与 `note`（下一次 `persist` 调用重新开始）；命令停在交互提示（`stdin_read`）时保留 shell、返回已打印内容并提示改用 `term_session` | `tests/persistent.test.js` 覆盖超时/取消/send 失败/退出四类 reset 与交互保留（单测）；真实终端服务未挂载，端到端未验证 |
+| A4 持久工具全有或全无 | 部分解决 | 持久 shell 的任何超时、取消、send 失败、shell 退出都会重置 shell 并在结果中标注 `reset: true`、`reset_reason` 与 `note`（下一次 `persist` 调用重新开始）；命令停在交互提示（`stdin_read`）时保留 shell、返回已打印内容并提示改用 `term_session` | `tests/persistent.test.js` 覆盖超时/取消/send 失败/退出四类 reset 与交互保留（单测）；默认组合未挂载终端服务（启用步骤见 §3.8.1），端到端未验证 |
 | A5 长输出与截断不友好 | 已解决 | 截断结果附 `truncated`、`cursor`、`spill_path`；`term_output(cursor, max_bytes)` 续读，按 UTF-8 字节边界分页，游标用完返回 `CURSOR_UNKNOWN` | `max_bytes:16` 输出 50 字节 → 三页 16/16/18 字节，末页 `[end of output; …]`；未知游标 `cursor is no longer available: nonexistent-cursor` |
-| A6 交互和 TTY 门槛高 | 部分解决 | `term_session(action)` 单一工具封装宿主 `ctx.terminals` 的 `open`/`send`/`read`/`signal`/`close`/`list`（`enableSessions`：`auto` 默认 / `always` / `never`），与宿主 `terminal_*` 共存、指引优先推荐 | 参数校验、六个 action 分派、错误映射、输出 schema 由 `tests/sessions.test.js` 与宿主校验器（假终端服务）覆盖；当前 Desktop 0.2.2 组合未挂载 `ctx.terminals`，真实会话中不出现，未对真实 PTY 端到端验证 |
+| A6 交互和 TTY 门槛高 | 部分解决 | `term_session(action)` 单一工具封装宿主 `ctx.terminals` 的 `open`/`send`/`read`/`signal`/`close`/`list`（`enableSessions`：`auto` 默认 / `always` / `never`），与宿主 `terminal_*` 共存、指引优先推荐 | 参数校验、六个 action 分派、错误映射、输出 schema 由 `tests/sessions.test.js` 与宿主校验器（假终端服务）覆盖；当前 Desktop 0.2.2 默认组合未挂载 `ctx.terminals`；启用 `@deepseek-ai/dsh-experimental-terminal-bundle` 并重启 profile 后才会出现（步骤见 §3.8.1），未对真实 PTY 端到端验证 |
 | A7 后台 job 与终端两套心智 | 已解决 | `term_run(run_in_background:true)` 返回 `job_id` 与 `note` 指引 `job_output`/`job_kill`；超时 `on_timeout:promote`（默认）在 0.2.2 上同样转成后台 job（不杀掉进程，返回 `kind: "promoted"` 与 `job_id`），读取仍走宿主 job 工具，不另造体系；达到每 Agent 并发上限时 `run_in_background` 报 `JOB_LIMIT_REACHED`，默认 promote 的前景运行降级为普通前景并在超时杀掉 | 实测立即返回 `background job term_run-…`，0.5s 后完成事件、`job_output` 读到 `status: completed, exit code: 0`；`timeout:120` 的 `node -e "setTimeout(..., 1500)"` → `still running; moved to background job term_run-c453f01e9ce24134`，约 1.5s 后完成事件带输出 `promoted job finished`，`term_state` 列出 `completed (exit code: 0)`；`JOB_LIMIT_REACHED` 降级由单测覆盖 |
 | A8 平台方言 | 部分解决 | 方言取自宿主执行器 `shell.program?.dialect`，并在结果中返回 `shell`；pwsh 修正退出码传播（`; exit $LASTEXITCODE`）与 `pwsh -Command` 不转发 stdin 的差异 | 实测 pwsh 7.7：`node -e "process.exit(3)"` 退出码 3；`shell` 命令进入结果 `shell: pwsh`；不翻译命令文本（仍由模型按方言书写） |
 | A9 沙箱升级要先撞墙 | 部分解决 | 同轮升级：`term_run` 在前景且执行器支持 `sandbox_permissions` 时接受 `sandbox_permissions`/`justification`，拒绝后结果附 `escalation_available` 与 `sandbox` 事实；仍沿用宿主 `sandboxPolicy` 与审批，不自动提权 | 参数校验、升级参数暴露、schema 与结果字段由单测和宿主校验器覆盖；审批策略为 never 的会话中拒绝路径仅单测，未在真实 Desktop 会话实测 |
@@ -214,6 +214,18 @@ GracefulTerminal 插件（Host 半）
 | `guide` | true | 是否注册 system prompt 指导 section |
 | `disableHostTools` | `["bash", "pwsh"]` | 要隐藏的宿主工具名（仅限 `bash`/`pwsh`）；默认隐藏一次性宿主工具，设 `[]` 恢复共存 |
 
+### 3.8.1 启用终端服务与持久 shell
+
+`term_session` 与 `term_run(persist: true)` 依赖宿主 `ctx.terminals`。当前 Desktop 0.2.2 默认组合（`@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`）未挂载终端服务，因此这两个能力默认不出现（`enableSessions: "auto"`）。
+
+1. **启用 `@deepseek-ai/dsh-experimental-terminal-bundle`**（Desktop 0.2.2-rc.5 已随附，默认关闭且不在插件页列表显示）：在 profile 的 `package.json` 中把 `@deepseek-ai/dsh-experimental-terminal-bundle` 加入 `dsh.profile.bundles`，然后完全退出并重启 Desktop profile。该 bundle 的 `cordis.patch.yml` 插入隔离组 `optional-persistent-terminals`：
+   - `optional-terminal-registry`（`@deepseek-ai/dsh-terminal`）提供 `ctx.terminals` 服务；
+   - `optional-terminal-panel`（`@deepseek-ai/dsh-terminal-panel`，`preferredShells` 在 Windows 为 `['pwsh', 'powershell']`）是托管侧栏终端的后端，持久 shell 的 `shell` 后端由其提供；
+   - `optional-tool-terminal`（`@deepseek-ai/dsh-tool-terminal`）注册 6 个 `terminal_*` 工具。
+   优先用 DSH 工具/CLI 改 profile 选择（`plugin_manager` 的 `set_bundle`，或退出 Desktop 后用 `dsh plugin --profile <name> add @deepseek-ai/dsh-experimental-terminal-bundle`）；Desktop profile 由 Electron 独占，运行中管理命令会被拒绝。该 bundle 在插件管理器 `HIDDEN_BUNDLES` 中，`list_bundles` 可能看不到，此时按该包 README 写明的方式编辑 `dsh.profile.bundles` 并重启。插件自身不读写 profile 的 `cordis.patch.yml`（规范 §4）。
+2. **开启插件持久 shell**：`enablePersistent` 默认 `false`。在 profile `cordis.patch.yml`（或 `--patch` overlay）按插件行 id `graceful-terminal` 写 `config: { enablePersistent: true }`，或在插件配置 UI 修改。覆盖时 config 整体替换、不深合并，需重述全部要改的字段。
+3. **方言与后端**：持久 shell 的后端类型由 `terminalBackendType` 配置（默认 `shell`，须已注册）；方言取宿主 `shell` 服务的 `program.dialect`（Windows 若宿主用 bash 则用 bash）。`@deepseek-ai/dsh-terminal-bash` 的 `shellDialect` 默认恒为 `bash`（Windows 也如此），`preferredShells` 只影响侧栏终端的壳选择；若需要 pwsh 方言的持久 shell，应在补丁层按 id 覆盖相应行（`config` 整体替换）。
+4. **边界**：bundle 启用后改变运行中会话的工具列表（新增 `terminal_*`），会令其已缓存请求前缀失效一次（bundle README 所述）。`enablePersistent` 与 `enableSessions` 依赖同一个 `ctx.terminals` 服务。真实 PTY 端到端与 pwsh 持久 shell 尚未在本工作区实测，现有验证为假 `ctx.terminals` 单测与宿主 schema 校验。
 ### 3.9 与宿主工具的边界与风险
 
 | 风险 | 说明 | 应对 |

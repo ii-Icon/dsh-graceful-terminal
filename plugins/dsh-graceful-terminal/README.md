@@ -38,6 +38,39 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - `term_session`：单一工具按 `action`（`open`/`send`/`read`/`signal`/`close`/`list`）封装宿主 `ctx.terminals` 的 6 个 `terminal_*` 能力（参数原样转发、结果保持宿主字段、失败映射为带 `code` 的 `HarnessError`）；仅在组合挂载了终端服务时注册（`enableSessions`：`auto` 默认 / `always` 要求挂载否则加载失败 / `never` 关闭），与宿主 `terminal_*` 默认共存，指引优先推荐 `term_session`。
 - 持久 shell（`enablePersistent: true`，默认关闭）：`term_run(persist: true)` 为每个 Agent 保留一个持久 shell（宿主 `ctx.terminals` 的后端，默认 `shell`，可用 `terminalBackendType` 配置），`cd` 与导出变量跨调用保留；任何超时、取消、send 失败或 shell 退出都会重置 shell 并在结果中标注 `reset: true` 与 `reset_reason`；命令停在交互提示时保留 shell、返回已打印内容并提示改用 `term_session`；`term_state` 显示 `persistent: { enabled, shell }`。
 
+## 启用步骤（持久 shell / term_session 所需的终端服务）
+
+`term_session` 和 `term_run(persist: true)` 依赖宿主 `ctx.terminals`，而当前 Desktop 0.2.2 默认组合（`@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`）**没有挂载终端服务**：插件自身的安装与 `term_run`/`term_output`/`term_state` 无需任何操作，这两项能力在未挂载时自动不注册（`enableSessions: "auto"`），`term_state.persistent.enabled` 为 `false`。
+
+启用方式（Windows 上的 Desktop profile 为例，profile 目录为 `%USERPROFILE%\.dsh\profiles\<profile-name>`）：
+
+1. **启用终端 bundle**：安装内已随 Desktop 带 `@deepseek-ai/dsh-experimental-terminal-bundle`（0.2.2-rc.5，默认关闭、不在插件页列表显示，见该包 README："在 profile 的 `package.json` 的 `dsh.profile.bundles` 加入 `@deepseek-ai/dsh-experimental-terminal-bundle`；重启该 profile 生效"）。它插入隔离的终端组，注册 `@deepseek-ai/dsh-terminal`（提供 `ctx.terminals`）、`@deepseek-ai/dsh-terminal-panel`（侧栏终端 + `shell` 后端；Windows 上优先 `pwsh` 再 `powershell`）与 `@deepseek-ai/dsh-tool-terminal`（6 个 `terminal_*` 工具）。
+   - 推荐通过 DSH 自身工具/CLI 修改 profile 选择（不要手写 profile 的 `cordis.patch.yml`）：`plugin_manager` 的 `set_bundle`（`target: "@deepseek-ai/dsh-experimental-terminal-bundle"`, `enabled: true`；该 bundle 被插件管理器 `HIDDEN_BUNDLES` 隐藏于列表/详情，若工具拒绝或列表不可见，再按下方手工方式）；或退出 Desktop 后执行 `dsh plugin --profile <name> add @deepseek-ai/dsh-experimental-terminal-bundle`（Desktop profile 由 Electron 独占，运行中 `--dump-config`/管理命令会被拒绝）。
+   - 手工等效方式：编辑 `%USERPROFILE%\.dsh\profiles\<name>\package.json` 的 `dsh.profile.bundles`，在数组中加入 `"@deepseek-ai/dsh-experimental-terminal-bundle"`，保存后**完全退出并重启 Desktop**（仅重载插件不会重新组合补丁层）。
+   - 关闭：从 `dsh.profile.bundles` 移除该项并重启；不影响已安装的插件包。
+   - 需要自定义时，后续层（profile `cordis.patch.yml` 或 `--patch` overlay）可按 id 覆盖 `optional-terminal-registry`/`optional-terminal-panel`/`optional-tool-terminal` 的 `config`（**整体替换，不深合并**；必须重述全部字段）。
+
+2. **启用插件自己的 `enablePersistent`**：它默认是 `false`。两种方式：
+   - 在 profile（或 `--patch` overlay）的同 id 行给它写 `config`，例如 profile `cordis.patch.yml`：
+     ```yaml
+     - id: graceful-terminal
+       name: dsh-graceful-terminal
+       config:
+         enablePersistent: true
+     ```
+     注意 `id` 必须与插件 `cordis.patch.yml` 中的行 `id`（`graceful-terminal`）一致，且 config 整体替换、需写全所有要改的字段（未写的字段用默认值，不是继承旧值）。
+   - 或在插件详情页的配置入口（slot `plugins.bundle.config`）修改（若该 profile 的插件 UI 显示了可编辑项），由宿主持久化。
+   `enablePersistent` 为 `true` 时：
+   - `term_run` 增加 `persist` 参数（仅 `language: "shell"` 的前景调用可用；与脚本、`run_in_background`、`stdin` 互斥）；每 Agent 一个持久 shell，使用的 `ctx.terminals` 后端由 `terminalBackendType` 配置（默认 `shell`，必须是已注册后端）；`cd` 与导出变量跨调用保留（同一 shell 内的变量不保证导出到宿主环境）。
+   - 遇到超时、取消、send 失败或 shell 退出，插件重置持久 shell，并在结果中带 `reset: true` 与 `reset_reason`；命令停在交互提示时保留 shell、返回已打印内容并提示改用 `term_session`。
+   - `term_state` 显示 `persistent: { enabled, shell }`。
+   - 持久 shell 后端方言取自宿主 `shell` 服务的 `program.dialect`（Windows 若宿主用 bash 则用 bash）；pwsh 下初始化改发 `$ProgressPreference = 'SilentlyContinue'` 并以单行 `Invoke-Expression` 包装命令、剥离回显、退出码取 `$LASTEXITCODE`。
+
+3. **建议的方言配置**：终端后端 `@deepseek-ai/dsh-terminal-bash` 的 `shellDialect` 默认恒为 `bash`（Windows 也如此）。若在 Windows 上希望持久 shell 用 pwsh，需在同一补丁层覆盖 `optional-terminal-registry` 的 `config`。`optional-terminal-panel` 的 `preferredShells` 影响侧栏终端的壳选择，与 `term_session`/持久 shell 的 `shell` 后端方言不是同一件事。建议用 profile 的 `cordis.patch.yml` 在组内按 id 覆盖（或在 `--patch` overlay 中）；仅当两者一致时，插件的 pwsh 包装才与后端一致。
+
+4. **验证**：重启后新建会话（或刷新会话），`term_state` 的 `terminals` 非空、`persistent.enabled` 为 `true`；调用 `term_session(action: "list")` 应返回列表；`term_run(description, command: "cd ...", persist: true)` 后再一次 `persist: true` 的 `term_run` 应保留 cwd。若未生效：确认 profile 当前是 Desktop 实际加载的那个（`dsh.profile.bundles` 变更需重启）、插件目录已 `node scripts/build.mjs` 且由 `plugin_manager` 安装/启用到该 profile。
+
+> 说明：本工作区没有实际启用该 bundle 做真实 PTY 端到端验证（会改动你的 profile 并需重启 Desktop）；上述步骤与包内 README 一致，插件侧的单测（假 `ctx.terminals`）与宿主 schema 校验已覆盖。
 ## 工具一览（已实现）
 
 | 工具 | 说明 |
@@ -63,8 +96,8 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | A10 提示词臃肿 | 部分解决 | 精简指引 section（order 1050，6 行 550 字符静态文本）与工具/参数描述；模型是否因此更准确选择工具未在真实会话实测 |
 | B1/B4 界面与重放 | 部分解决 | `presentationMeta` 白名单跟随结构化字段；`client.js` 经 `tool.call.toolview` key 为 `term_run` 渲染终端卡片（前景命令 + 输出、输入输出块、展开/复制/查看调用），宿主 `presentResult` 对前景返回 `terminal` 卡片；Web 端真实渲染待目视验证（单测用假 React 校验结构与 locale 字典） |
 | C1 配置分散 | 部分解决 | 插件 `Config` 集中超时/分页/指引/隐藏工具/解释器路径/会话/持久 shell 开关等偏好；不覆写执行器配置 |
-| A6 交互门槛高 | 部分解决 | `term_session(action)` 单一工具把 6 个 `terminal_*` 收敛为一个入口（参数/结果保持宿主字段，失败映射为带 `code` 的 `HarnessError`）；仅当宿主挂载 `ctx.terminals` 时出现（`enableSessions: "auto"`），当前 Desktop 组合未挂载终端服务，故未在真实会话中出现；与宿主 `terminal_*` 默认共存 |
-| A1 每次新 shell | 部分解决 | L2 持久 shell：`enablePersistent: true` 时 `term_run(persist: true)` 为每个 Agent 保留一个宿主终端后端会话（默认 `shell`，`terminalBackendType` 可配），`cd` 与导出变量跨调用保留；`term_state` 显示 `persistent: { enabled, shell }`；仅单测（假终端），默认关闭，当前 Desktop 组合未挂载 `ctx.terminals` |
+| A6 交互门槛高 | 部分解决 | `term_session(action)` 单一工具把 6 个 `terminal_*` 收敛为一个入口（参数/结果保持宿主字段，失败映射为带 `code` 的 `HarnessError`）；仅当宿主挂载 `ctx.terminals` 时出现（`enableSessions: "auto"`），当前 Desktop 默认组合未挂载终端服务，故未在真实会话中出现（启用步骤见「启用步骤」节）；与宿主 `terminal_*` 默认共存 |
+| A1 每次新 shell | 部分解决 | L2 持久 shell：`enablePersistent: true` 时 `term_run(persist: true)` 为每个 Agent 保留一个宿主终端后端会话（默认 `shell`，`terminalBackendType` 可配），`cd` 与导出变量跨调用保留；`term_state` 显示 `persistent: { enabled, shell }`；仅单测（假终端），默认关闭，当前 Desktop 默认组合未挂载 `ctx.terminals`（启用步骤见「启用步骤」节） |
 | A4 持久工具语义 | 部分解决 | 超时、取消、send 失败、shell 退出都会重置持久 shell，结果标 `reset: true`/`reset_reason`/`note`；命令停在交互提示（`stdin_read`）时保留 shell、返回已打印内容并提示改用 `term_session`；单测覆盖，未真实会话验证 |
 | B2/B3 | 未动 | 沿用宿主行为 |
 | A9 沙箱拒绝 | 部分解决 | `term_run` 结果带 `sandbox` 事实；组合声明沙箱执行器时 schema 声明 `sandbox_permissions`/`justification` 并在拒绝结果中给出同轮升级提示（与宿主 `bash` 同款文案），升级前强制执行一次 `approval.request`，仅对本次调用生效；未在真实会话中完成一次用户审批实测（当前审批策略为 never），没有沙箱执行器的组合作降级回退 |
@@ -80,4 +113,4 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - 脚本解释器默认取 PATH 上的 `python`/`node`（Windows 上 `python` 可能是旧版 PATH 项），可用 `pythonPath`/`nodePath` 指定；探针失败返回 `SCRIPT_RUNTIME_UNAVAILABLE`，不回退 shell。
 - 持久 shell（`enablePersistent: true`）依赖宿主 `ctx.terminals` 的后端（默认 `shell`，`terminalBackendType` 可选其它已注册类型）；当前 Desktop 0.2.2 组合未挂载终端服务。官方 `@deepseek-ai/dsh-experimental-terminal-bundle`（已在安装内，默认隐藏）插入 `@deepseek-ai/dsh-terminal`、`dsh-terminal-panel`、`dsh-tool-terminal`；在 profile 启用该 bundle 并重启后，`ctx.terminals` 才可用（`term_session` 同时出现）。也可在组合里另挂 `@deepseek-ai/dsh-terminal` 与 shell 后端。`persist` 仅用于 `language: "shell"` 的前景调用（与脚本、`run_in_background`、`stdin` 互斥）。启动时 init 按方言选择：bash 发 `stty -echo; set +H`，pwsh 发 `$ProgressPreference = 'SilentlyContinue'`（pwsh 回显的包装行由插件剥离，命令经单行 `Invoke-Expression` 包装，退出码取 `$LASTEXITCODE`）。pwsh 持久 shell 未在真实终端实测；`dsh-terminal-bash` 的 `shellDialect` 默认恒为 `bash`（Windows 也如此），若后端未显式配置 `pwsh` 而插件按平台推断为 `pwsh`，两者方言会不一致。持久 shell 已声明的变量名未在 `term_state` 单独列出。
 - 真实宿主验证（Desktop 0.2.2-rc.5）记录在 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8；未在真实会话中实测的项已在该节列出。
-- `term_session` 依赖宿主 `ctx.terminals`（`@deepseek-ai/dsh-tool-terminal`）；当前 Desktop 0.2.2 组合未挂载该服务，工具不注册（`enableSessions: "auto"`）。需要时在组合里挂载终端工具包，或设 `enableSessions: "always"` 让加载显式失败。未对真实 PTY 做端到端验证，仅用假终端服务做单测与宿主 schema 校验。
+- `term_session` 依赖宿主 `ctx.terminals`（`@deepseek-ai/dsh-tool-terminal`）；当前 Desktop 0.2.2 默认组合未挂载该服务，工具不注册（`enableSessions: "auto"`）；启用方式见本文件「启用步骤」节。需要时在组合里挂载终端工具包，或设 `enableSessions: "always"` 让加载显式失败。未对真实 PTY 做端到端验证，仅用假终端服务做单测与宿主 schema 校验。
