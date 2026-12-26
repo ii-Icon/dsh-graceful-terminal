@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { commandOutput, createPersistentRegistry, markers, partialOutput, quoteForBash, retainedScrollback, wrapPersistentCommand } from '../src/persistent.js';
+import { commandOutput, createPersistentRegistry, markers, partialOutput, quoteForBash, quoteForPwsh, retainedScrollback, startupLine, wrapPersistentCommand } from '../src/persistent.js';
 import { Config, resolveConfig } from '../src/config.js';
 import { ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from '../src/errors.js';
 import { PageStore } from '../src/pages.js';
@@ -148,7 +148,7 @@ function wrapWithMarkers(terminals, _waitReason, body, exitCode) {
   const original = terminals.startSend;
   return (owner, id, request) => {
     const operation = original(owner, id, request);
-    if (request.text !== '' && request.text !== 'stty -echo; set +H') {
+    if (request.text !== '' && request.text !== startupLine('bash')) {
       const marker = markersFrom(request.text);
       terminals.setScrollback(`${marker.start}\n${body}\n${marker.end}${exitCode}\n`);
     }
@@ -168,15 +168,23 @@ test('wrapPersistentCommand brackets the command and prints its exit status in b
   assert.ok(quoteForBash("a'b\nc").startsWith("$'"));
   const pwsh = wrapPersistentCommand('Get-Location', MARKER, 'pwsh');
   assert.ok(pwsh.includes(`Write-Output '${MARKER.start}'`));
-  assert.ok(pwsh.includes('& { Get-Location }'));
+  assert.ok(pwsh.includes('Invoke-Expression "Get-Location"'));
   assert.ok(pwsh.includes('$LASTEXITCODE'));
+  assert.ok(pwsh.includes('$__dsh_graceful_ok'));
   assert.ok(pwsh.includes(`'${MARKER.end}' + $__dsh_graceful_status`));
-  assert.ok(wrapPersistentCommand("it's", MARKER, 'pwsh').includes("& { it's }"));
+  assert.equal(pwsh.split('\n').length, 1);
+  const quoted = wrapPersistentCommand('it\'s $x "y" `z`', MARKER, 'pwsh');
+  assert.ok(quoted.includes('Invoke-Expression "it\'s `$x `"y`" ``z``"'));
+  assert.ok(wrapPersistentCommand("a\nb", MARKER, 'pwsh').includes('Invoke-Expression "a`nb"'));
+  assert.equal(quoteForPwsh("it's"), "'it''s'");
+  assert.equal(startupLine('bash'), 'stty -echo; set +H');
+  assert.equal(startupLine('pwsh'), "$ProgressPreference = 'SilentlyContinue'");
 });
 
 test('commandOutput extracts the body and exit status and flags a dropped start marker', () => {
   const text = `noise\n${MARKER.start}\nhello\nworld\n${MARKER.end}3\n`;
   assert.deepEqual(commandOutput(text, MARKER), { text: 'hello\nworld', incomplete: false, exitCode: 3 });
+  assert.deepEqual(commandOutput(`${MARKER.end}3  \n`, MARKER), { text: '', incomplete: true, exitCode: 3 });
   assert.equal(commandOutput(`noise\n${MARKER.end}0\n`, MARKER)?.incomplete, true);
   assert.equal(commandOutput('no end marker', MARKER), undefined);
   assert.equal(commandOutput(`${MARKER.end}not-a-number`, MARKER), undefined);
@@ -187,15 +195,15 @@ test('commandOutput extracts the body and exit status and flags a dropped start 
 
 test('retainedScrollback walks pages oldest first', () => {
   const pages = [
-    { text: 'oldest', totalLines: 3, lineBegin: 2, lineEnd: 2, truncated: false },
-    { text: 'newest', totalLines: 3, lineBegin: 3, lineEnd: 3, truncated: false },
+    { text: 'oldest', totalLines: 3, lineBegin: 1, lineEnd: 2, truncated: false },
+    { text: 'newest', totalLines: 3, lineBegin: 0, lineEnd: 1, truncated: false },
   ];
   const terminals = {
     read(_owner, _id, request) {
-      return pages.find((page) => page.lineBegin === request.offset) ?? { text: '', totalLines: 3, lineBegin: 3, lineEnd: 3, truncated: false };
+      return pages.find((page) => page.lineBegin === request.offset) ?? { text: '', totalLines: 3, lineBegin: request.offset, lineEnd: request.offset, truncated: false };
     },
   };
-  const latest = { text: 'newest', totalLines: 3, lineBegin: 3, lineEnd: 3, truncated: false };
+  const latest = { text: 'newest', totalLines: 3, lineBegin: 0, lineEnd: 1, truncated: false };
   const result = retainedScrollback(terminals, agent, 't-1', latest);
   assert.equal(result.text, 'oldest\nnewest');
   assert.equal(result.truncated, false);
@@ -214,7 +222,7 @@ test('persistent registry runs commands in one shell per agent and keeps state a
   assert.equal(first.persistent, true);
   assert.equal(first.shell, 'bash');
   assert.equal(terminals.calls.spawn.length, 1);
-  assert.equal(terminals.calls.send[0].request.text, 'stty -echo; set +H');
+  assert.equal(terminals.calls.send[0].request.text, startupLine('bash'));
   assert.equal(terminals.calls.send[2].request.text.includes('echo hello'), true);
   assert.deepEqual(registry.state(agent), { session_id: 't-1', cwd: '/work/project' });
   // The empty write before each command is the marker-clearing write.
@@ -239,7 +247,7 @@ test('persistent registry resets the shell on timeout, abort, send failure and s
     let marked = false;
     terminals.startSend = (owner, id, request) => {
       const operation = original(owner, id, request);
-      if (request.text !== '' && request.text !== 'stty -echo; set +H' && !marked) {
+      if (request.text !== '' && request.text !== startupLine('bash') && !marked) {
         marked = true;
         const marker = markersFrom(request.text);
         terminals.setScrollback(`${marker.start}\npartial`);
@@ -279,7 +287,7 @@ test('persistent registry resets the shell on timeout, abort, send failure and s
     const originalSend = terminals.startSend;
     terminals.startSend = (owner, id, request) => {
       const operation = originalSend(owner, id, request);
-      if (request.text !== '' && request.text !== 'stty -echo; set +H') terminals.exit('t-1', 2);
+      if (request.text !== '' && request.text !== startupLine('bash')) terminals.exit('t-1', 2);
       return operation;
     };
     const registry = createPersistentRegistry(makeCtx(terminals), { config: resolveConfig({ enablePersistent: true }), dialect: 'bash' });
@@ -295,7 +303,7 @@ test('persistent registry resets the shell on timeout, abort, send failure and s
   {
     const terminals = makeTerminals([{ scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { error: new Error('terminal busy') }]);
     terminals.startSend = (owner, id, request) => {
-      if (request.text === '' || request.text === 'stty -echo; set +H') {
+      if (request.text === '' || request.text === startupLine('bash')) {
         return { done: Promise.resolve({ viewport: '', waitReason: 'stdin_read', sessionStatus: { kind: 'running' }, truncated: false }), readOutput: () => ({ delta: '', truncated: false }) };
       }
       throw new Error('terminal busy');
@@ -306,6 +314,29 @@ test('persistent registry resets the shell on timeout, abort, send failure and s
   }
 });
 
+test('persistent registry strips the echoed pwsh wrapper and keeps the command output', async () => {
+  const terminals = makeTerminals([{ scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '' }]);
+  terminals.preserve = true;
+  const registry = createPersistentRegistry(makeCtx(terminals), { config: resolveConfig({ enablePersistent: true }), dialect: 'pwsh' });
+  const original = terminals.startSend;
+  let marked = false;
+  terminals.startSend = (owner, id, request) => {
+    const operation = original(owner, id, request);
+    if (request.text !== '' && request.text !== startupLine('pwsh') && !marked) {
+      marked = true;
+      const marker = markersFrom(request.text);
+      terminals.setScrollback(`${request.text}\r\n${marker.start}\r\nhello from pwsh\r\n${marker.end}0 \r\n`);
+    }
+    return operation;
+  };
+  const result = await registry.run(agent, 'Write-Output hello', { timeoutMs: 1000 }, makeExec(agent));
+  assert.equal(result.ok, true);
+  assert.equal(result.stdout, 'hello from pwsh');
+  assert.equal(result.shell, 'pwsh');
+  assert.equal(terminals.calls.send[0].request.text, startupLine('pwsh'));
+  await registry.dispose();
+});
+
 test('persistent registry keeps the shell on an interactive prompt and tells the model', async () => {
   const terminals = makeTerminals([{ scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '' }, { scrollback: '', waitReason: 'stdin_read' }]);
   terminals.preserve = true;
@@ -314,7 +345,7 @@ test('persistent registry keeps the shell on an interactive prompt and tells the
   let marked = false;
   terminals.startSend = (owner, id, request) => {
     const operation = original(owner, id, request);
-    if (request.text !== '' && request.text !== 'stty -echo; set +H' && !marked) {
+    if (request.text !== '' && request.text !== startupLine('bash') && !marked) {
       marked = true;
       const marker = markersFrom(request.text);
       terminals.setScrollback(`${marker.start}\nEnter password: `);

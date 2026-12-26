@@ -52,25 +52,47 @@ export function quoteForBash(value) {
 /**
  * Quote one string for a PowerShell single-quoted literal.
  * @param {string} value raw text.
- * @returns {string} quoted literal.
+ * @returns {string} single-quoted literal with PowerShell's doubled-quote escape.
  */
-function quoteForPwsh(value) {
+export function quoteForPwsh(value) {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
 /**
  * Wrap a command so its output is bracketed by the markers and its exit
- * status is printed after the end marker.
- * @param {string} command shell command.
+ * status is printed after the end marker. The wrapper is one physical line so
+ * PowerShell (PSReadLine) echoes it once and the capture strips that echo:
+ * the command text is a single-quoted literal decoded with `Invoke-Expression`,
+ * the markers are emitted with `Write-Output`, and the exit status prefers the
+ * native `$LASTEXITCODE` and falls back to the PowerShell success flag.
+ * @param {string} command shell command or PowerShell script.
  * @param {{ start: string, end: string }} marker markers.
  * @param {'bash' | 'pwsh'} dialect shell dialect of the persistent shell.
  * @returns {string} the command line to send.
  */
 export function wrapPersistentCommand(command, marker, dialect) {
   if (dialect === 'pwsh') {
-    return `Write-Output ${quoteForPwsh(marker.start)}; & { ${command} }; $__dsh_graceful_status = $LASTEXITCODE; Write-Output (${quoteForPwsh(marker.end)} + $__dsh_graceful_status)`;
+    const body = command
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .replaceAll('`', '``')
+      .replaceAll('"', '`"')
+      .replaceAll('$', '`$')
+      .replaceAll('\n', '`' + 'n');
+    return `Write-Output ${quoteForPwsh(marker.start)}; $LASTEXITCODE = $null; $__dsh_graceful_ok = $true; try { Invoke-Expression "${body}" } catch { $__dsh_graceful_ok = $false }; if ($null -ne $LASTEXITCODE) { $__dsh_graceful_status = [int]$LASTEXITCODE } else { $__dsh_graceful_status = if ($__dsh_graceful_ok) { 0 } else { 1 } }; Write-Output (${quoteForPwsh(marker.end)} + $__dsh_graceful_status)`;
   }
   return `printf '%s\\n' ${quoteForBash(marker.start)}; eval -- ${quoteForBash(command)}; __dsh_graceful_status=$?; printf '%s%s\\n' ${quoteForBash(marker.end)} "$__dsh_graceful_status"`;
+}
+
+/**
+ * The one-time initialization sent after the shell starts: bash turns off
+ * echo and history expansion; PowerShell only clears the host progress display
+ * because its prompt setup happens in the backend before the session exists.
+ * @param {'bash' | 'pwsh'} dialect shell dialect of the persistent shell.
+ * @returns {string} initialization line.
+ */
+export function startupLine(dialect) {
+  return dialect === 'pwsh' ? "$ProgressPreference = 'SilentlyContinue'" : 'stty -echo; set +H';
 }
 
 /**
@@ -82,7 +104,7 @@ export function wrapPersistentCommand(command, marker, dialect) {
 export function commandOutput(text, marker) {
   const end = text.lastIndexOf(marker.end);
   if (end < 0) return undefined;
-  const status = /^(\d+)\r?\n?/.exec(text.slice(end + marker.end.length))?.[1];
+  const status = /^(\d+) *\r?\n?/.exec(text.slice(end + marker.end.length))?.[1];
   if (status === undefined) return undefined;
   const startMarker = text.lastIndexOf(marker.start, end);
   const start = startMarker < 0 ? 0 : startMarker + marker.start.length;
@@ -131,14 +153,14 @@ export function partialOutput(text, marker, fallback, fallbackTruncated = false)
 export function retainedScrollback(terminals, owner, id, latest) {
   const first = latest ?? terminals.read(owner, id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
   const pages = first.text.length === 0 ? [] : [first.text];
-  let lineBegin = first.lineBegin;
+  let offset = first.lineEnd ?? 0;
   let truncated = first.truncated === true;
-  while (lineBegin > 1) {
-    const page = terminals.read(owner, id, { offset: lineBegin - 1, count: SCROLLBACK_PAGE_LINES });
+  while (offset < first.totalLines) {
+    const page = terminals.read(owner, id, { offset, count: SCROLLBACK_PAGE_LINES });
     truncated ||= page.truncated === true;
     if (page.text.length > 0) pages.unshift(page.text);
-    if (page.text.length === 0 || page.lineBegin >= lineBegin) break;
-    lineBegin = page.lineBegin;
+    if (page.text.length === 0 || (page.lineEnd ?? 0) <= offset) break;
+    offset = page.lineEnd;
   }
   return { text: pages.join('\n'), truncated };
 }
@@ -208,10 +230,11 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
       await close(owner, spawned.sessionId, 'persistent shell exited during startup');
       throw new HarnessError('persistent shell exited during startup', 'PERSISTENT_SHELL_START_FAILED');
     }
-    // Turn off echo and history expansion so the echoed command line does not
-    // repeat in the captured output and `!` history expansion does not alter it.
+    // bash turns off echo and history expansion; PowerShell keeps echo (the
+    // wrapper's single-line echo is stripped by commandOutput) and only quiets
+    // the host progress display.
     try {
-      const init = terminals.startSend(owner, spawned.sessionId, { text: 'stty -echo; set +H', submit: true, signal });
+      const init = terminals.startSend(owner, spawned.sessionId, { text: startupLine(dialect), submit: true, signal });
       const initResult = await init.done;
       if (initResult.sessionStatus?.kind === 'exited' || initResult.waitReason === 'timeout') {
         throw new HarnessError('persistent shell did not accept initialization', 'PERSISTENT_SHELL_START_FAILED');
@@ -273,6 +296,12 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     }
     const marker = markers();
     const wrapped = wrapPersistentCommand(command, marker, dialect);
+    // PowerShell echoes the submitted line (PSReadLine) with the wrapper text
+    // unchanged, so the captured body carries that echo; bash runs with echo
+    // and history expansion off in startupLine. Strip only the literal wrapper
+    // now, never the arbitrary echo of the command's own output.
+    const echoStrip = dialect === 'pwsh' ? wrapped : undefined;
+    const bodyOutput = (text) => (echoStrip === undefined ? text : text.replaceAll(echoStrip, ''));
     // The host keeps the previous command's marker in the scrollback; an empty
     // write clears it so the new command never matches stale output.
     try {
@@ -345,7 +374,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
           throw new ToolAbortedError(exec.signal.reason);
         }
         if (latest.text.includes(marker.end)) {
-          const complete = commandOutput(retainedScrollback(terminals, owner, shell.id, latest).text, marker);
+          const complete = commandOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker);
           if (complete !== undefined) {
             const ok = complete.exitCode === 0;
             return {
@@ -368,7 +397,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
           }
         }
         if (Date.now() >= deadline) {
-          const partial = partialOutput(retainedScrollback(terminals, owner, shell.id, latest).text, marker, fallback, fallbackTruncated);
+          const partial = partialOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker, fallback, fallbackTruncated);
           await reset(owner, 'persistent shell command timed out');
           return {
             kind: 'foreground',
@@ -398,7 +427,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
           : result.sessionStatus?.kind === 'exited' ? result.sessionStatus : undefined;
         if (exitStatus !== undefined) {
           const status = exitStatus;
-          const partial = partialOutput(retainedScrollback(terminals, owner, shell.id, latest).text, marker, fallback, fallbackTruncated);
+          const partial = partialOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker, fallback, fallbackTruncated);
           const signalName = typeof status.signal === 'string' ? status.signal : null;
           await reset(owner, 'persistent shell exited');
           return {
@@ -432,7 +461,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
             await pause(INTERACTIVE_GRACE_MS);
             const afterGrace = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
             if (afterGrace.text.includes(marker.end)) {
-              const complete = commandOutput(retainedScrollback(terminals, owner, shell.id, afterGrace).text, marker);
+              const complete = commandOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, afterGrace).text), marker);
               if (complete !== undefined) {
                 return {
                   kind: 'foreground',
@@ -460,7 +489,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
           // grace period when the markers are still in flight.
           const settled = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
           if (settled.text.includes(marker.end)) {
-            const complete = commandOutput(retainedScrollback(terminals, owner, shell.id, settled).text, marker);
+            const complete = commandOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, settled).text), marker);
             if (complete !== undefined) {
               return {
                 kind: 'foreground',
@@ -481,7 +510,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
               };
             }
           }
-          const partial = partialOutput(retainedScrollback(terminals, owner, shell.id, latest).text, marker, fallback, fallbackTruncated);
+          const partial = partialOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker, fallback, fallbackTruncated);
           return {
             kind: 'foreground',
             ok: false,
