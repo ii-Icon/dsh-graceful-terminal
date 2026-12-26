@@ -89,17 +89,24 @@ export function apply(ctx, rawConfig) {
     createStateTool({ ctx, config, pages, persistent }),
   ];
   // `term_session` wraps the optional host terminal service. "auto" provides
-  // it only when the composition mounts that service; "always" requires it
-  // and fails the load loudly; "never" keeps the plugin to the three V1 tools.
-  const terminalsMounted = ctx.get('terminals') !== undefined;
-  if (config.enableSessions === 'always' && !terminalsMounted) {
+  // it whenever the composition mounts that service, even when `terminals`
+  // registers after this plugin's apply (Cordis loads sibling fibers in
+  // parallel); "always" requires it at load time and fails loudly; "never"
+  // keeps the plugin to the three V1 tools.
+  if (config.enableSessions === 'always' && ctx.get('terminals') === undefined) {
     throw new Error('dsh-graceful-terminal: enableSessions is "always" but the host terminal service (ctx.terminals) is not loaded; mount @deepseek-ai/dsh-tool-terminal or set enableSessions to "auto"');
-  }
-  if (config.enableSessions !== 'never' && terminalsMounted) {
-    tools.push(createSessionTool({ ctx, config, pages }));
   }
   for (const tool of tools) {
     ctx.effect(() => ctx.tools.register(tool));
+  }
+  if (config.enableSessions !== 'never') {
+    // `ctx.inject` runs once the terminal service is available (Cordis starts
+    // sibling fibers in parallel, so `terminals` can mount after this apply)
+    // and re-runs on service replacement; the registration is owned by the
+    // inject scope, so it disappears with the service.
+    ctx.inject(['terminals'], (scope) => {
+      scope.tools.register(createSessionTool({ ctx: scope, config, pages }));
+    });
   }
 
   // Hide superseded host one-shot shell tools per agent. `tools.restrict`

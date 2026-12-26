@@ -147,7 +147,7 @@ DSH Desktop 的 `desktop` profile 默认挂载一次性 `bash`/`pwsh` 与后台 
 | A3 状态靠记 | 部分解决 | `term_state` 给出 `shell`、`session_cwd`、`persistent`、`jobs[...]`、`terminals[...]`、`env.dsh`（变量名，只列名不列值）与 `notes` | 实测输出 `shell: workspace-write`、`session cwd: …`、`DSH_* names: DSH_HOME … DSH_WEB_URL`、`session names: DSH_SESSION_ID`；`env.dsh` 依赖宿主 `shellEnv.list()`，缺失时回退内置 6 个名字并在 `notes` 说明；持久 shell 的已声明变量名未单独列出 |
 | A4 持久工具全有或全无 | 部分解决 | 持久 shell 的任何超时、取消、send 失败、shell 退出都会重置 shell 并在结果中标注 `reset: true`、`reset_reason` 与 `note`（下一次 `persist` 调用重新开始）；命令停在交互提示（`stdin_read`）时保留 shell、返回已打印内容并提示改用 `term_session` | `tests/persistent.test.js` 覆盖超时/取消/send 失败/退出四类 reset 与交互保留（单测）；默认组合未挂载终端服务（启用步骤见 §3.8.1），端到端未验证 |
 | A5 长输出与截断不友好 | 已解决 | 截断结果附 `truncated`、`cursor`、`spill_path`；`term_output(cursor, max_bytes)` 续读，按 UTF-8 字节边界分页，游标用完返回 `CURSOR_UNKNOWN` | `max_bytes:16` 输出 50 字节 → 三页 16/16/18 字节，末页 `[end of output; …]`；未知游标 `cursor is no longer available: nonexistent-cursor` |
-| A6 交互和 TTY 门槛高 | 部分解决 | `term_session(action)` 单一工具封装宿主 `ctx.terminals` 的 `open`/`send`/`read`/`signal`/`close`/`list`（`enableSessions`：`auto` 默认 / `always` / `never`），与宿主 `terminal_*` 共存、指引优先推荐 | 参数校验、六个 action 分派、错误映射、输出 schema 由 `tests/sessions.test.js` 与宿主校验器（假终端服务）覆盖；当前 Desktop 0.2.2 默认组合未挂载 `ctx.terminals`；启用 `@deepseek-ai/dsh-experimental-terminal-bundle` 并重启 profile 后才会出现（步骤见 §3.8.1），未对真实 PTY 端到端验证 |
+| A6 交互和 TTY 门槛高 | 部分解决 | `term_session(action)` 单一工具封装宿主 `ctx.terminals` 的 `open`/`send`/`read`/`signal`/`close`/`list`（`enableSessions`：`auto` 默认 / `always` / `never`），与宿主 `terminal_*` 共存、指引优先推荐 | 参数校验、六个 action 分派、错误映射、输出 schema 由 `tests/sessions.test.js` 与宿主校验器（假终端服务）覆盖；经 `ctx.inject` 在 `ctx.terminals` 可用时注册（服务晚于插件加载也能补注册）；启用 `@deepseek-ai/dsh-experimental-terminal-bundle` 并重启 profile 后才会出现（步骤见 §3.8.1），未对真实 PTY 端到端验证 |
 | A7 后台 job 与终端两套心智 | 已解决 | `term_run(run_in_background:true)` 返回 `job_id` 与 `note` 指引 `job_output`/`job_kill`；超时 `on_timeout:promote`（默认）在 0.2.2 上同样转成后台 job（不杀掉进程，返回 `kind: "promoted"` 与 `job_id`），读取仍走宿主 job 工具，不另造体系；达到每 Agent 并发上限时 `run_in_background` 报 `JOB_LIMIT_REACHED`，默认 promote 的前景运行降级为普通前景并在超时杀掉 | 实测立即返回 `background job term_run-…`，0.5s 后完成事件、`job_output` 读到 `status: completed, exit code: 0`；`timeout:120` 的 `node -e "setTimeout(..., 1500)"` → `still running; moved to background job term_run-c453f01e9ce24134`，约 1.5s 后完成事件带输出 `promoted job finished`，`term_state` 列出 `completed (exit code: 0)`；`JOB_LIMIT_REACHED` 降级由单测覆盖 |
 | A8 平台方言 | 部分解决 | 方言取自宿主执行器 `shell.program?.dialect`，并在结果中返回 `shell`；pwsh 修正退出码传播（`; exit $LASTEXITCODE`）与 `pwsh -Command` 不转发 stdin 的差异 | 实测 pwsh 7.7：`node -e "process.exit(3)"` 退出码 3；`shell` 命令进入结果 `shell: pwsh`；不翻译命令文本（仍由模型按方言书写） |
 | A9 沙箱升级要先撞墙 | 部分解决 | 同轮升级：`term_run` 在前景且执行器支持 `sandbox_permissions` 时接受 `sandbox_permissions`/`justification`，拒绝后结果附 `escalation_available` 与 `sandbox` 事实；仍沿用宿主 `sandboxPolicy` 与审批，不自动提权 | 参数校验、升级参数暴露、schema 与结果字段由单测和宿主校验器覆盖；审批策略为 never 的会话中拒绝路径仅单测，未在真实 Desktop 会话实测 |
@@ -210,13 +210,13 @@ GracefulTerminal 插件（Host 半）
 | `pageSizeBytes` | 16384 | `term_output` 分页读取的单页上限（受执行器溢出上限约束） |
 | `enablePersistent` | false | 是否向模型提供持久 shell 选项 |
 | `terminalBackendType` | `shell` | 持久 shell 使用的 `ctx.terminals` 后端类型（必须是已注册后端之一） |
-| `enableSessions` | auto | `auto` = 若 `ctx.terminals` 已挂载则提供 `term_session`；`always` 要求它，否则加载失败 |
+| `enableSessions` | auto | `auto` = `ctx.terminals` 可用时提供 `term_session`（经 `ctx.inject`，服务晚于插件加载挂载也会补注册，服务卸载时移除）；`always` 要求它，否则加载失败 |
 | `guide` | true | 是否注册 system prompt 指导 section |
 | `disableHostTools` | `["bash", "pwsh"]` | 要隐藏的宿主工具名（仅限 `bash`/`pwsh`）；默认隐藏一次性宿主工具，设 `[]` 恢复共存 |
 
 ### 3.8.1 启用终端服务与持久 shell
 
-`term_session` 与 `term_run(persist: true)` 依赖宿主 `ctx.terminals`。当前 Desktop 0.2.2 默认组合（`@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`）未挂载终端服务，因此这两个能力默认不出现（`enableSessions: "auto"`）。
+`term_session` 与 `term_run(persist: true)` 依赖宿主 `ctx.terminals`。当前 Desktop 0.2.2 默认组合（`@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`）未挂载终端服务，因此这两个能力默认不出现（`enableSessions: "auto"`）。`term_session` 经 `ctx.inject(['terminals'], …)` 注册：Cordis 并行启动兄弟 fiber，终端服务可能晚于本插件加载才挂载，`ctx.inject` 回调会在服务可用时执行并在服务卸载时清理注册（因此不会因加载顺序丢失 `term_session`）。
 
 1. **启用 `@deepseek-ai/dsh-experimental-terminal-bundle`**（Desktop 0.2.2-rc.5 已随附，默认关闭且不在插件页列表显示）：在 profile 的 `package.json` 中把 `@deepseek-ai/dsh-experimental-terminal-bundle` 加入 `dsh.profile.bundles`，然后完全退出并重启 Desktop profile。该 bundle 的 `cordis.patch.yml` 插入隔离组 `optional-persistent-terminals`：
    - `optional-terminal-registry`（`@deepseek-ai/dsh-terminal`）提供 `ctx.terminals` 服务；

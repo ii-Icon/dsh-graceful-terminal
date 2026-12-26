@@ -185,8 +185,53 @@ function makeCtx(services = {}) {
     },
     systemPrompt: promptService,
     get(service) {
+      if (service === 'tools') return ctx.tools;
       return services[service];
     },
+    inject(names, callback) {
+      const available = (name) => services[name] !== undefined;
+      const fiber = {
+        active: false,
+        dispose() {
+          if (fiber.disposeCallback) fiber.disposeCallback();
+          fiber.active = false;
+        },
+      };
+      const entry = { names, callback, fiber };
+      const run = () => {
+        if (fiber.active || !names.every(available)) return;
+        fiber.active = true;
+        const disposers = [];
+        const scope = {
+          ...ctx,
+          tools: {
+            register(tool) {
+              const dispose = ctx.tools.register(tool);
+              disposers.push(dispose);
+              return dispose;
+            },
+          },
+          effect(fn) {
+            const dispose = fn();
+            if (typeof dispose === 'function') disposers.push(dispose);
+            return dispose;
+          },
+        };
+        fiber.disposeCallback = () => {
+          for (const dispose of disposers.splice(0).reverse()) dispose();
+        };
+        callback(scope);
+      };
+      entry.run = run;
+      (state.inject ??= []).push(entry);
+      run();
+      return fiber;
+    },
+  };
+  // Simulates a Cordis service registering after the plugin applied.
+  state.mount = (service, value) => {
+    services = { ...services, [service]: value };
+    for (const entry of state.inject ?? []) entry.run();
   };
   if (services.shell !== undefined) ctx.shell = services.shell;
   return ctx;
@@ -305,6 +350,21 @@ test('apply registers term_session only when the host terminal service is mounte
   const always = makeCtx({ shell: makeShell(), terminals: fakeTerminals });
   apply(always, { enableSessions: 'always' });
   assert.deepEqual(always.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state', 'term_session']);
+});
+
+test('term_session registers when the terminal service mounts after apply', () => {
+  const ctx = makeCtx({ shell: makeShell() });
+  apply(ctx, {});
+  assert.deepEqual(ctx.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state']);
+  ctx.state.mount('terminals', { list: () => [] });
+  assert.deepEqual(ctx.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state', 'term_session']);
+});
+
+test('term_session stays absent when enableSessions is never even after the service mounts', () => {
+  const ctx = makeCtx({ shell: makeShell() });
+  apply(ctx, { enableSessions: 'never' });
+  ctx.state.mount('terminals', { list: () => [] });
+  assert.deepEqual(ctx.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state']);
 });
 
 test('term_session is absent without the terminal service and reports it at call time', async () => {
