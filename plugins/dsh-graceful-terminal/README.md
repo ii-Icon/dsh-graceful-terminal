@@ -117,7 +117,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | 跨调用保留函数 / alias | 是 | 否（结果 `notes` 提示；需 PTY 模式） |
 | 交互程序（REPL、密码提示） | 是（交互提示时保留 shell，建议改用 `term_session`） | 否（结果提示改用 `term_session`） |
 | `run_in_background` 组合 | 是（`runBackground`：注册后台作业，轮询屏幕结束标记后提交 cwd） | 是（`runBackground`：一次性执行器 + `jobs.start`，完成后从输出提交快照） |
-| `language: "python"\|"node"` 脚本组合 | 否（运行时返回带说明的 `TOOL_ARGS_ERROR`） | 是（`runScript`：脚本 prologue 经报告行包裹） |
+| `language: "python"\|"node"` 脚本组合 | 是（`runScript`：`persistentScriptCommand` 把脚本嵌进一行命令在当前持久 shell 中执行，cwd/导出变量跨调用保留；退出码取解释器自身状态） | 是（`runScript`：脚本 prologue 经报告行包裹） |
 | 超时 / 取消 / 退出重置 | 关闭 PTY 并标 `reset: true` | 丢弃快照并标 `reset: true` |
 | 依赖 | `ctx.terminals` + 匹配后端 | 仅 `ctx.shell` |
 | 首条延迟 | 约 0.7–2.3s（屏幕轮询） | 单次一次性执行器调用（无轮询） |
