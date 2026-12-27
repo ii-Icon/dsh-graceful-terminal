@@ -96,8 +96,24 @@ term_session(action: "list")
 
 **预期**：该工具调用被中止（`ABORTED` 或工具被取消）；下次 `term_run(persist: true)` 使用新 `pty-N`，`note`/`reset_reason` 为 `persistent shell command aborted`。
 
+**脚本化步骤**（见 `scripts/verify-b3.mjs`；脚本不能代替人在 GUI 里点停止，只做页面检查与点击可见停止按钮）：
 
-**实际结果**：未执行（需要用户在工具调用进行期间点击 GUI 的停止/中断按钮；当前自动化会话无法自行中断正在等待的工具调用，且会话内没有暴露停止按钮的接口）。代码路径已由单测 `persistent registry resets the shell on timeout, abort, send failure and shell exit` 的 abort 分支覆盖（ToolAbortedError code ABORTED，registry.state(agent) === undefined），实现为 exec.signal.aborted 时 reset(owner, "persistent shell command aborted") 并在下次 persist 新建 shell。结论：跳过（需人工 GUI 操作），待补测。
+1. 在该会话运行 `term_run(description: "sleep until aborted", command: "Start-Sleep -Seconds 20", persist: true)`，**不要等它返回**（它 20 秒后才超时）。
+2. 另开终端，在该命令运行期间执行其中一条：
+   - `DSH_WEB_URL=<当前 GUI 地址> DSH_WEB_TOKEN=<GUI 地址栏 ?token= 的值> node scripts/verify-b3.mjs abort <sessionId>`：脚本用 headless Chrome 打开已认证页面并点击页面上的「停止」按钮（`check` 子命令先确认 `hasStop: true`）；
+   - `DSH_WEB_URL=... DSH_WEB_TOKEN=... node scripts/verify-b3.mjs check`：只打印页面标题、开头文本、按钮列表与 `hasStop`，确认自动化入口可达（无 token 时退出码 3，提示 `dsh web authentication required`）；
+   - 或直接点击 GUI 的停止/中断按钮（最简单）。
+3. 中止后在新一轮调用 `term_run(description: "check shell after abort", command: "Get-Location", persist: true)` 与 `term_state()`：
+
+| 检查 | 预期 |
+|---|---|
+| 中止的工具调用 | 返回 `ABORTED`/被取消，或结果 `note` 含 `persistent shell command aborted` |
+| 下一次 `term_run(persist: true)` | `ok: true`、`exit_code: 0` |
+| `term_state().persistent.shell.session_id` | 新的 `pty-N`（与中止前不同） |
+| `term_session(action: "list")` | 旧 `pty` 不在列表中 |
+| 单测对照 | `persistent registry resets the shell on timeout, abort, send failure and shell exit` 的 abort 分支（`ToolAbortedError` code `ABORTED`，`registry.state(agent) === undefined`） |
+
+**实际结果**：未执行（需要用户在工具调用进行期间点击 GUI 的停止/中断按钮；当前自动化会话无法自行中断正在等待的工具调用，且会话内没有暴露停止按钮的接口）。代码路径已由单测 `persistent registry resets the shell on timeout, abort, send failure and shell exit` 的 abort 分支覆盖（ToolAbortedError code ABORTED，registry.state(agent) === undefined），实现为 exec.signal.aborted 时 reset(owner, "persistent shell command aborted") 并在下次 persist 新建 shell。结论：跳过（需人工 GUI 操作），待补测；脚本化入口 `scripts/verify-b3.mjs` 已就绪（`check`/`abort`）。
 
 ### B4 worker 退出后重建
 
@@ -133,6 +149,16 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 **预期**：卡片显示退出状态、耗时、stdout/stderr 区域、分页/折叠控件正常；错误结果（如超时）有 `reset` 提示；刷新后重放一致；深浅色主题下文字可读。
 
 **实际结果**：未执行（需要人在 Web GUI 中目视卡片、分页折叠控件与深色主题，并刷新页面确认重放；本会话为自动化环境，无法对浏览器页面做目视检查）。单测覆盖了卡片结构、presentationMeta 与 locale 字典。结论：跳过（待人工目视）。
+
+**脚本化步骤**（见 `scripts/verify-card.mjs` 与 `scratch/verify-d.mjs` 注释）：
+
+1. **渲染断言（无需 GUI）**：`node scripts/verify-card.mjs`。它用 fake React 加载 `client.js`，对 4 个持久化后的 `term_run` 结果块（成功长输出、失败退出码、超时 reset、promoted 后台）渲染卡片并断言可见文案（`运行命令`/`完成`/`退出码 3`/`超时 1500ms`/`已转入后台` 及英文 `Run command`/`Moved to background`），同时断言卡片文本里没有 `__DSH_GRACEFUL_` 包装行。4 个用例均 PASS。
+2. **GUI 目视与重放**：在会话里执行 `term_run`（输出超过 20 行）、`term_output`、`term_state` 各一次，然后在浏览器打开该会话：
+   - 深色与浅色主题切换后检查卡片文字可读、退出状态/耗时/输出面积；
+   - 展开/收起（`gt-expanded`、`run.expand`/`run.collapse`）与「查看调用详情」（`run.inspect`）按钮可点；
+   - 刷新页面，确认卡片从会话事件重放（持久化 `meta` 的 `presentationMeta` 白名单字段）后与刷新前一致；
+   - 可选：用当前 GUI 的已认证页面截图（headless Chrome 需要 `DSH_WEB_TOKEN=<地址栏 ?token=>`，草稿见 `scratch/verify-d.mjs shot <out.png>`；无 token 时页面 401，不能截图）。
+3. **记录**：把每步的实际文案、主题、折叠与重放结果回填到本节「结论汇总」的 D 行。
 ## E. `disableHostTools: []` 回归
 
 把 `graceful-terminal` 的 config 改为 `disableHostTools: []`，重启并新建会话：
@@ -163,8 +189,8 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 | 项 | 状态 | 备注 |
 |---|---|---|
 | A 首条命令计时 | 通过 | 5 次 Get-Location 均 ok/exit 0（736–740ms，修复 spawn 前新 shell 首条 4175/4147ms）；慢命令 1531ms；无 note、无包装行、cwd 一致（见上表） |
-| B1–B4 重置语义 | B1/B2/B4 通过；B3 跳过 | B1 超时 2268ms reset（timed out 1500ms）；B2 旧 pty 不在列表；B4 exit 后 reset 并在新 shell 成功；B3 需用户在工具运行期间点击 GUI 停止按钮，未执行（单测覆盖） |
+| B1–B4 重置语义 | B1/B2/B4 通过；B3 脚本就绪待人工点停止 | B1 超时 2268ms reset（timed out 1500ms）；B2 旧 pty 不在列表；B4 exit 后 reset 并在新 shell 成功；B3 需用户在工具运行期间点击 GUI 停止按钮，未执行（单测覆盖） |
 | C 沙箱升级 | 跳过 | 当前会话 approval=never、无 sandbox_permissions 字段，按前置跳过；审批编排由 5 个 mock 单测覆盖 |
-| D 客户端卡片 | 跳过（待人工目视） | 本会话无浏览器目视能力；单测覆盖卡片结构与字典 |
+| D 客户端卡片 | 部分通过（渲染断言 4/4，GUI 目视待人工） | `node scripts/verify-card.mjs` 4 用例 PASS；GUI 目视/重放按 D 脚本化步骤人工执行 |
 | E disableHostTools: [] | 跳过（待人工重启验证） | 默认工具表仅 term_* 已确认；切 config 需重启 Desktop 新建会话 |
 | F HMR 卸载恢复 | 跳过（待人工 GUI 验证） | 单测覆盖注销/清理与重新启用 |

@@ -139,6 +139,12 @@ plugins/dsh-graceful-terminal/
   - F：跳过（需 `plugin_manager` `set_plugin` 禁用/重载后在 GUI 新会话目视 `term_*` 消失与宿主 `bash`/`pwsh` 恢复；单测覆盖注销/清理与重新启用无重复注册）。
 - 结论：A、B1、B2、B4 真机通过；B3 需用户点 GUI 停止按钮补测；C/D/E/F 因自动化会话权限与 GUI 目视限制跳过（均已有单测覆盖），详见 [VALIDATION.md](VALIDATION.md) 结论汇总。
 
+### 脚本化验证步骤（B3 / D）
+
+- **B3（用户中止）**：`scripts/verify-b3.mjs` 是页面检查/点击停止按钮的助手，不能替代人在 GUI 里点停止。`node scripts/verify-b3.mjs check` 需要 `DSH_WEB_URL`（当前 GUI 地址）与 `DSH_WEB_TOKEN`（GUI 地址栏 `?token=` 的 launch token，DSH `host-authentication-token` 用它换 Cookie）；无 token 时页面返回 401（`dsh web authentication required; reopen the URL printed by dsh web.`）并退出码 3。流程：先发起 `term_run(persist: true, command: "Start-Sleep -Seconds 20")`，在 20 秒内运行 `DSH_WEB_URL=... DSH_WEB_TOKEN=... node scripts/verify-b3.mjs abort <sessionId>`（点击可见的 停止/abort 按钮）或手工点 GUI 停止按钮；随后用 `term_run(persist: true, command: "Get-Location")` 与 `term_state()` 检查：新 `pty-N`、旧 pty 不在 `term_session list`、下一次调用 `ok: true`；详见 VALIDATION.md B3 步骤表。
+- **D（客户端卡片）**：`node scripts/verify-card.mjs` 用 fake React 加载 `client.js`，对 4 个持久化 `term_run` 结果块（成功长输出、失败退出码、超时 reset、promoted 后台）渲染并断言中英文文案与无 `__DSH_GRACEFUL_` 包装行——当前 4/4 PASS；GUI 目视/重放需人工按 VALIDATION.md D 的步骤在浏览器执行。截图辅助 `scratch/verify-d.mjs shot <out.png>` 用 headless Chrome + CDP（`DSH_WEB_URL`、`DSH_WEB_TOKEN`），无 token 时页面 401 只会得到认证提示页。
+- 本轮提交：`fix(graceful-terminal): stabilize persistent shell spawn and completion, record real-host validation`（含 `src/persistent.js`、`tests/persistent.test.js` 与 docs）；其后为 VALIDATION/README/NOTES 的措辞修补与脚本化验证步骤。
+
 ## 9. 风险与待定
 
 - **工具名与默认隐藏**：`term_run` 不如 `bash` 直观；默认隐藏宿主 `bash`/`pwsh` 后模型只看到 `term_run`，若模型不认可用 `disableHostTools: []` 恢复共存。首个真实任务中观察模型选择。
