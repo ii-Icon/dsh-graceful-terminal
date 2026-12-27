@@ -51,3 +51,92 @@ test('terminalStatusMeta output satisfies the status contract', () => {
   assert.equal(checkMetaContract('status', { schema: 1, mystery: true }).ok, false);
   assert.deepEqual(checkMetaContract('status', { schema: 1, mystery: true }).unknown, ['mystery']);
 });
+
+import { capabilityNotes, probeHost, resolvePersistentMode } from '../src/host-adapter.js';
+import { resolveConfig } from '../src/config.js';
+
+/** Minimal host context exposing the given services through get(). */
+function host(services) {
+  return { on: () => {}, get: (name) => services[name] };
+}
+
+test('probeHost reports every optional service independently', () => {
+  const services = {
+    terminals: { listBackends: () => ['shell'] },
+    shell: { resolve() {}, execute() {} },
+    systemPrompt: {},
+    jobs: {},
+    shellEnv: {},
+    workingDirectory: {},
+    terminalController: {},
+  };
+  const all = probeHost(host(services));
+  assert.equal(all.terminals, true);
+  assert.deepEqual(all.terminalBackends, ['shell']);
+  assert.equal(all.shell, true);
+  assert.equal(all.systemPrompt, true);
+  assert.equal(all.jobs, true);
+  assert.equal(all.shellEnv, true);
+  assert.equal(all.workingDirectory, true);
+  assert.equal(all.terminalController, true);
+  for (const name of Object.keys(services)) {
+    const missing = probeHost(host({ ...services, [name]: undefined }));
+    if (name === 'terminals') {
+      assert.equal(missing.terminals, false);
+      assert.deepEqual(missing.terminalBackends, []);
+    } else {
+      assert.equal(missing[name], false, name);
+    }
+  }
+  // A terminals service without listBackends still counts as present.
+  const noList = probeHost(host({ terminals: {} }));
+  assert.equal(noList.terminals, true);
+  assert.deepEqual(noList.terminalBackends, []);
+  // A throwing listBackends degrades to an empty backend list.
+  const throwing = probeHost(host({ terminals: { listBackends() { throw new Error('nope'); } } }));
+  assert.equal(throwing.terminals, true);
+  assert.deepEqual(throwing.terminalBackends, []);
+});
+
+test('resolvePersistentMode covers all combinations', () => {
+  const auto = resolveConfig({});
+  const cases = [
+    [auto, { terminals: true, terminalBackends: ['shell'] }, 'pty'],
+    [auto, { terminals: true, terminalBackends: ['pty'] }, 'snapshot'],
+    [auto, { terminals: false, terminalBackends: [] }, 'snapshot'],
+    [resolveConfig({ persistentMode: 'pty' }), { terminals: false, terminalBackends: [] }, 'pty'],
+    [resolveConfig({ persistentMode: 'snapshot' }), { terminals: true, terminalBackends: ['shell'] }, 'snapshot'],
+    [resolveConfig({ enablePersistent: false }), { terminals: true, terminalBackends: ['shell'] }, 'disabled'],
+    [resolveConfig({ terminalBackendType: 'pty' }), { terminals: true, terminalBackends: ['shell', 'pty'] }, 'pty'],
+    [resolveConfig({ terminalBackendType: 'pty' }), { terminals: true, terminalBackends: ['shell'] }, 'snapshot'],
+  ];
+  for (const [config, probe, expected] of cases) {
+    assert.equal(resolvePersistentMode(config, probe), expected, `${config.persistentMode}/${config.terminalBackendType}/${config.enablePersistent}`);
+  }
+});
+
+test('capabilityNotes emits one note per missing optional service', () => {
+  const probe = probeHost(host({}));
+  const notes = capabilityNotes(probe, { persistent: true, persistentMode: 'auto' });
+  const joined = notes.join('\n');
+  for (const fragment of ['shell executor', 'systemPrompt', 'background job registry', 'working directory', 'shell env registry', 'snapshot mode']) {
+    assert.ok(joined.includes(fragment), fragment);
+  }
+  assert.equal(notes.length, 6);
+  const ptyNotes = capabilityNotes(probe, { persistent: true, persistentMode: 'pty' });
+  assert.ok(ptyNotes.join('\n').includes('persistent shell is unavailable'));
+  const full = probeHost(host({
+    terminals: { listBackends: () => ['shell'] },
+    shell: { resolve() {}, execute() {} },
+    systemPrompt: {}, jobs: {}, shellEnv: {}, workingDirectory: {},
+  }));
+  assert.deepEqual(capabilityNotes(full, { persistent: true, persistentMode: 'auto' }), []);
+});
+
+test('probeHost tolerates a ctx without get or on', () => {
+  const bare = probeHost({});
+  assert.equal(bare.terminals, false);
+  assert.equal(bare.shell, false);
+  assert.equal(bare.restrict, false);
+  assert.equal(probeHost(undefined).shell, false);
+});
