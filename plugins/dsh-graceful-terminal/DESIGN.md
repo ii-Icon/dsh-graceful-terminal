@@ -279,3 +279,59 @@ GracefulTerminal 插件（Host 半）
 8. **V1 只支持 `script` 经 stdin 执行**，不提供 `inputs` 内联数据与 `files` 临时目录参数。
    - 理由：大多数解析/计算任务可由脚本内嵌常量或经 `stdin` 完成；`files` 会重新引入"落盘临时文件"的问题，与 G8 冲突。
    - 需要文件输入时模型可把数据写入工作区文件或经 `shell` 管道传入。
+
+---
+
+## 4. V3 规划：消除与原生终端工具的弊端
+
+> 本阶段的目标是缩小与 DSH 原生终端工具（`bash`/`pwsh`、`bash-persistent`/`pwsh-persistent`、`terminal_*`、`job_*`）相比的弊端。依据见 §3.9 与 README「已知限制」。总体判断：**约七成弊端可通过 V3 改掉，两成依赖宿主组合，剩下一成是结构性取舍（只能减轻）**。
+
+### 4.1 弊端清单与可行性
+
+| 编号 | 弊端 | 能否消除 | 方案 | 可行性 |
+|---|---|---|---|---|
+| D1 | 默认隐藏宿主 `bash`/`pwsh`，与模型既有习惯冲突 | 基本消除 | 默认改为不隐藏（`disableHostTools: []`），`standard` 预设仍隐藏（兼容性优先）；需要收敛入口的用户显式用 `preset: full` | 高，纯配置与文档 |
+| D2 | 持久 shell 完成判定靠屏幕轮询，慢且脆（0.7–2.3s） | 基本消除 | `persist: true` 增加快照快速路径：无状态变更的命令走 `ctx.shell`（`ShellExecRequest.env` 携带插件维护的 shell 状态），只有含状态变更语法的命令才走 PTY | 中高，需“环境快照 + 状态提交”逻辑；语法判断不完备时回退 PTY |
+| D3 | 依赖 `ctx.terminals`，Desktop 默认组合不可用 | 减轻 | 两条路径：无 `terminals` 时 `persist` 退化为“环境快照模式”（跨调用保留 cwd 与导出变量，无交互能力）；有 `terminals` 时用完整 PTY；`term_session` 仍按 `auto` 不注册 | 中高，需明确快照模式的 reset 语义 |
+| D4 | 覆盖小于原生持久工具（函数、alias、后台 job 跨调用） | 部分消除 | PTY 路径允许 `persist: true` 与 `run_in_background` 组合（标记包裹 + 后台 job 句柄）；函数/alias 在 PTY 路径天然保留；快照路径只承诺 cwd 与导出变量并在 `notes` 明示 | 中，PTY 轮询与后台 job 叠加复杂 |
+| D5 | `persist` 仅 `language: "shell"` 前景可用，与脚本/`stdin` 互斥 | 部分消除 | `language: "python"\|"node"` 脚本也可 `persist`（把状态快照作为 env 传给一次性执行器）；`stdin` 保持互斥 | 中 |
+| D6 | 依赖 0.2.2-rc.5 行为，宿主升级易断 | 减轻 | 抽出 `host-adapter`：启动时探测 `ctx.terminals`、`tools.restrict`、`tools/change`、`systemPrompt.section` 是否可用，缺失时降级并在 `notes` 说明；增加宿主契约测试 | 中高 |
+| D7 | 多一层 UI/元数据契约维护 | 减轻 | 把 `presentationMeta`/`status_meta` 收敛为一个显式版本化 schema 文件，`client.js` 按版本读取；单测校验字段集与 schema 同步 | 高 |
+| D8 | C/E/F 与 GUI 未真机验证 | 消除 | 补齐真机验证：C 需切换审批策略，E 改 config 重启，F 用 `plugin_manager` 禁用/重载，GUI 目视用带 token 的 `verify-b3.mjs`/截图脚本 | 中高，取决于 GUI 是否可认证 |
+| D9 | 不翻译命令方言、不绕过沙箱、不改宿主源码 | 不可消除 | 保持非目标 | — |
+
+### 4.2 V3 成功标准（可验证）
+
+| 编号 | 标准 | 度量 |
+|---|---|---|
+| V3-1 | 默认不隐藏宿主工具 | `resolveConfig({}).disableHostTools` 为 `[]`；新会话工具表同时出现 `bash`/`pwsh` 与 `term_*`（真机验证） |
+| V3-2 | 快照快速路径可用 | 无 `cd`/`export` 等状态变更的 `term_run(persist: true)` 走 `ctx.shell`，首条命令 p95 < 100ms，且 `cwd`/导出变量跨调用保留 |
+| V3-3 | 无 `ctx.terminals` 可降级 | 未挂载终端服务时 `persist: true` 不再失败：cwd 与导出变量跨调用保留，结果带 `persistent: true` 与 `mode: "snapshot"`，交互命令返回提示改用 `term_session`（不可用时 `notes` 说明） |
+| V3-4 | PTY 路径支持后台 job 与脚本持久 | `persist: true` + `run_in_background: true` 返回 `job_id`；`persist: true` + `language: "python"` 成功且状态跨调用保留（单测 + 真机） |
+| V3-5 | 宿主能力探测与降级 | 缺失任一可选服务时插件仍加载成功，`term_state.notes` 说明降级；契约测试覆盖 4 个可选服务 |
+| V3-6 | 元数据契约版本化 | `presentationMeta` 与 `status_meta` 共享一份版本化 schema 常量，单测断言字段集与 schema 一致 |
+| V3-7 | 真机验证补齐 | C/E/F 与 GUI 目视在 VALIDATION.md 有实际结果（非“跳过”）；或记录无法验证的具体原因 |
+| V3-8 | 性能基线 | 快照路径首条 < 100ms、PTY 首条 < 1s（Desktop 0.2.2-rc.5 实测写入 VALIDATION.md） |
+
+### 4.3 里程碑
+
+**M4 兼容与默认（低风险，先做）**
+1. D1：默认 `disableHostTools: []`；`standard` 预设仍隐藏 `bash`/`pwsh`；新增 `preset: "compat"`（不隐藏宿主 + 持久 shell 走快照）作为默认起点；README 说明“想收敛入口用 `preset: full`”。
+2. D6：新增 `src/host-adapter.js`，启动时探测 `ctx.terminals`、`tools.restrict`、`tools/change`、`systemPrompt.section`，缺失时降级并在 `term_state.notes` 写说明；补契约测试。
+3. D3：无 `terminals` 时 `persist` 退化为环境快照模式（`mode: "snapshot"`），有 `terminals` 时用 PTY（`mode: "pty"`）；reset 语义两条路径统一（超时/取消/退出即丢弃快照或重置 shell）。
+
+**M5 持久 shell 性能与能力**
+4. D2：快照快速路径——`persist: true` 先判断命令是否无状态变更（不含 `cd`/`set-location`/`export`/`$env:`/`set`/`source`/`. ` 前缀/函数或 alias 定义/未闭合结构），走 `ctx.shell` 并以 `ShellExecRequest.env` 携带快照；否则走 PTY。
+5. D4：PTY 路径支持 `persist: true` + `run_in_background: true`；函数/alias 保留写入测试；快照路径对这类命令返回 `notes` 说明。
+6. D5：`persist: true` 与 `language: "python"|"node"` 的脚本组合（env 快照传递）；`stdin` 保持互斥。
+
+**M6 稳健性与验证**
+7. D7：`presentationMeta`/`status_meta` 版本化 schema 常量 + 契约测试；`client.js` 按版本读取。
+8. D8：真机补测 C/E/F 与 GUI 目视（需要时使用带 token 的 `verify-b3.mjs`/截图脚本）；无法验证的项记录具体原因。
+9. V3-8 性能基线写入 VALIDATION.md；更新 README/IMPLEMENTATION-NOTES。
+
+### 4.4 不建议做的
+
+- 不追求复刻 `bash-persistent` 的全部语义（函数/后台 job 跨调用在快照路径做不到，在 PTY 路径成本高、收益低）。
+- 不做命令方言翻译、不绕过沙箱、不引入第二套执行器——保持 §2.3 的非目标。
+- 不改 `deepseek-harness/` 源码；需要宿主配合的能力（如 `ctx.terminals` 默认挂载）只能通过 profile 组合配置或向宿主提出，不在插件内绕过。
