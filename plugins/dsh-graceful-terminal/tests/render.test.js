@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { presentMeta } from '../src/tools.js';
-import { presentRunCall, presentRunResult, renderOutputPage, renderRunResult, renderState } from '../src/render.js';
+import { presentRunCall, presentRunResult, renderOutputPage, renderRunResult, renderState, terminalStatusMeta } from '../src/render.js';
 
 const encoder = new TextEncoder();
 const byteLen = (text) => encoder.encode(text).length;
@@ -167,6 +167,7 @@ test('presentMeta exports only stable whitelisted fields', () => {
     language: 'shell',
     cwd: '/work/project',
     timeout_ms: 120000,
+    headline: 'bash · cwd /work/project · timeout 120000ms',
     stdout: { bytes: 6, truncated: false },
     stderr: { bytes: 0, truncated: false },
     sandbox_denied: false,
@@ -175,9 +176,56 @@ test('presentMeta exports only stable whitelisted fields', () => {
   assert.equal('cursor' in meta, false);
   assert.equal('spill_path' in meta, false);
   assert.equal('text' in meta, false);
+  assert.equal('truncated' in meta, false);
+  const truncated = presentMeta(foreground({ stdout: { text: 'abc', bytes: 3, truncated: true, cursor: 'c1-x', spill_path: null } }));
+  assert.equal(truncated.truncated, true);
+  assert.equal(truncated.stdout.truncated, true);
   const advertised = presentMeta(full, true);
   assert.equal(advertised.escalation_available, true);
   assert.equal('escalation_available' in meta, false);
+});
+
+test('terminalStatusMeta flattens term_state facts and the latest run badge', () => {
+  const state = {
+    shell: 'bash',
+    session_cwd: '/work',
+    persistent: { enabled: true, shell: { session_id: 't-1', cwd: '/work' } },
+    jobs: [{ job_id: 'term_run-1', kind: 'term_run', status: 'running', detail: '2s' }],
+    terminals: [{ session_id: 't-2', name: 'gdb', type: 'shell', status: 'running', control: 'agent' }],
+    env: { dsh: [{ name: 'DSH_HOME' }, { name: 'DSH_SESSION_ID' }], session: ['DSH_SESSION_ID'] },
+    notes: ['a note'],
+  };
+  const runs = [
+    presentMeta(foreground()),
+    presentMeta(foreground({ ok: false, exit_code: 3, duration_ms: 45, persistent: true, reset: true, stdout: { text: 'x', bytes: 1, truncated: true, cursor: null, spill_path: null } })),
+  ];
+  assert.deepEqual(terminalStatusMeta(state, runs), {
+    schema: 1,
+    shell: 'bash',
+    session_cwd: '/work',
+    persistent: { enabled: true, session_id: 't-1', cwd: '/work' },
+    jobs: [{ job_id: 'term_run-1', kind: 'term_run', status: 'running', detail: '2s' }],
+    terminals: [{ session_id: 't-2', name: 'gdb', type: 'shell', status: 'running', control: 'agent' }],
+    env: { dsh: ['DSH_HOME', 'DSH_SESSION_ID'], session: ['DSH_SESSION_ID'] },
+    run: {
+      kind: 'foreground', ok: false, exit_code: 3, signal: null, timed_out: false, killed: false, duration_ms: 45,
+      cwd: '/work/project', persistent: true, reset: true, stdout_truncated: true, stderr_truncated: false,
+    },
+  });
+  const empty = terminalStatusMeta({ shell: null, session_cwd: null, persistent: { enabled: false, shell: null }, jobs: [], terminals: [], env: { dsh: [], session: [] }, notes: [] }, []);
+  assert.deepEqual(empty.persistent, { enabled: false, session_id: null, cwd: null });
+  assert.equal(empty.run, null);
+  assert.deepEqual(empty.env, { dsh: [], session: [] });
+  assert.equal('notes' in empty, false);
+});
+
+test('presentRunCall marks persist runs and presentMeta carries no text bodies', () => {
+  assert.deepEqual(presentRunCall({ command: 'cd /w', description: 'Change dir', language: 'shell', persist: true }), {
+    card: 'terminal', title: 'cd /w', description: 'Change dir', persist: true,
+  });
+  const meta = presentMeta(foreground({ persistent: true }));
+  assert.equal(meta.persistent, true);
+  assert.equal(meta.headline, 'bash · cwd /work/project · timeout 120000ms');
 });
 
 test('every shipped JS module is ESM and imports no host package at runtime', () => {

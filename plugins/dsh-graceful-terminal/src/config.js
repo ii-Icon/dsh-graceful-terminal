@@ -19,13 +19,42 @@ export const DEFAULT_CONFIG = Object.freeze({
   nodePath: undefined,
   pumpIntervalMs: 250,
   enableSessions: 'auto',
-  enablePersistent: false,
+  enablePersistent: true,
   terminalBackendType: 'shell',
 });
 
 /**
- * Validate raw configuration and resolve defaults. Throws with a precise
- * message on invalid input so a misconfiguration fails at load.
+ * Named configuration presets: one-line starting points for `preset` in
+ * cordis.yml. Explicit fields win over the preset, so a preset can be tuned
+ * per field. Each preset is a complete resolved configuration.
+ * @type {Readonly<Record<'conservative' | 'standard' | 'full', Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: undefined, nodePath: undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, terminalBackendType: string }>>>}
+ */
+export const PRESETS = Object.freeze({
+  conservative: Object.freeze({
+    ...DEFAULT_CONFIG,
+    enablePersistent: false,
+    enableSessions: 'auto',
+  }),
+  standard: Object.freeze({
+    ...DEFAULT_CONFIG,
+    enablePersistent: true,
+    enableSessions: 'auto',
+  }),
+  full: Object.freeze({
+    ...DEFAULT_CONFIG,
+    enablePersistent: true,
+    enableSessions: 'always',
+    disableHostTools: Object.freeze(['bash', 'pwsh']),
+  }),
+});
+
+/** Preset names accepted by `resolveConfig`. */
+export const PRESET_NAMES = Object.freeze(Object.keys(PRESETS));
+
+/**
+ * Validate raw configuration and resolve defaults. A `preset` fills the
+ * fields that are not given explicitly; explicit fields win. Throws with a
+ * precise message on invalid input so a misconfiguration fails at load.
  * @param {unknown} raw configuration object from cordis.yml.
  * @returns {object} resolved configuration.
  */
@@ -33,13 +62,23 @@ export function resolveConfig(raw) {
   if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) {
     throw new Error('dsh-graceful-terminal: config must be an object');
   }
-  const input = /** @type {Record<string, unknown>} */ (raw ?? {});
-  const known = new Set(Object.keys(DEFAULT_CONFIG));
-  for (const key of Object.keys(input)) {
+  const given = /** @type {Record<string, unknown>} */ (raw ?? {});
+  const known = new Set([...Object.keys(DEFAULT_CONFIG), 'preset']);
+  for (const key of Object.keys(given)) {
     if (!known.has(key)) throw new Error(`dsh-graceful-terminal: unknown config field "${key}"`);
   }
+  const presetName = given.preset;
+  let base = DEFAULT_CONFIG;
+  if (presetName !== undefined) {
+    if (typeof presetName !== 'string' || !(presetName in PRESETS)) {
+      throw new Error(`dsh-graceful-terminal: preset must be one of ${PRESET_NAMES.map((name) => JSON.stringify(name)).join(', ')}, got ${JSON.stringify(presetName)}`);
+    }
+    base = PRESETS[/** @type {'conservative' | 'standard' | 'full'} */ (presetName)];
+  }
+  const input = { ...base, ...given };
+  delete input.preset;
   const pickNumber = (field, min, integer) => {
-    const value = input[field] ?? DEFAULT_CONFIG[field];
+    const value = input[field] ?? base[field];
     if (typeof value !== 'number' || !Number.isFinite(value) || value < min || (integer && !Number.isSafeInteger(value))) {
       throw new Error(`dsh-graceful-terminal: ${field} must be ${integer ? 'an integer' : 'a number'} >= ${min}, got ${JSON.stringify(value)}`);
     }
@@ -51,9 +90,9 @@ export function resolveConfig(raw) {
     if (typeof value !== 'string') throw new Error(`dsh-graceful-terminal: ${field} must be a string path, got ${JSON.stringify(value)}`);
     return value;
   };
-  const guide = input.guide ?? DEFAULT_CONFIG.guide;
+  const guide = input.guide ?? base.guide;
   if (typeof guide !== 'boolean') throw new Error(`dsh-graceful-terminal: guide must be a boolean, got ${JSON.stringify(guide)}`);
-  const disableRaw = input.disableHostTools ?? DEFAULT_CONFIG.disableHostTools;
+  const disableRaw = input.disableHostTools ?? base.disableHostTools;
   if (!Array.isArray(disableRaw) || disableRaw.some((name) => typeof name !== 'string')) {
     throw new Error(`dsh-graceful-terminal: disableHostTools must be an array of tool names, got ${JSON.stringify(disableRaw)}`);
   }
@@ -69,15 +108,15 @@ export function resolveConfig(raw) {
   if (defaultTimeoutMs > maxTimeoutMs) {
     throw new Error(`dsh-graceful-terminal: defaultTimeoutMs (${defaultTimeoutMs}) exceeds maxTimeoutMs (${maxTimeoutMs})`);
   }
-  const enableSessions = input.enableSessions ?? DEFAULT_CONFIG.enableSessions;
+  const enableSessions = input.enableSessions ?? base.enableSessions;
   if (enableSessions !== 'auto' && enableSessions !== 'always' && enableSessions !== 'never') {
     throw new Error(`dsh-graceful-terminal: enableSessions must be "auto", "always", or "never", got ${JSON.stringify(enableSessions)}`);
   }
-  const enablePersistent = input.enablePersistent ?? DEFAULT_CONFIG.enablePersistent;
+  const enablePersistent = input.enablePersistent ?? base.enablePersistent;
   if (typeof enablePersistent !== 'boolean') {
     throw new Error(`dsh-graceful-terminal: enablePersistent must be a boolean, got ${JSON.stringify(enablePersistent)}`);
   }
-  const terminalBackendType = input.terminalBackendType ?? DEFAULT_CONFIG.terminalBackendType;
+  const terminalBackendType = input.terminalBackendType ?? base.terminalBackendType;
   if (typeof terminalBackendType !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(terminalBackendType)) {
     throw new Error(`dsh-graceful-terminal: terminalBackendType must be a terminal backend type name, got ${JSON.stringify(terminalBackendType)}`);
   }

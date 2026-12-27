@@ -1,9 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Config, DEFAULT_CONFIG, resolveConfig } from '../src/config.js';
+import { Config, DEFAULT_CONFIG, PRESETS, PRESET_NAMES, resolveConfig } from '../src/config.js';
 
 test('resolveConfig fills defaults from an empty config', () => {
   assert.deepEqual(resolveConfig({}), { ...DEFAULT_CONFIG });
+  assert.equal(DEFAULT_CONFIG.enablePersistent, true);
+  assert.equal(DEFAULT_CONFIG.enableSessions, 'auto');
+});
+
+test('presets fill omitted fields and explicit fields win', () => {
+  assert.deepEqual(PRESET_NAMES, ['conservative', 'standard', 'full']);
+  assert.equal(resolveConfig({ preset: 'conservative' }).enablePersistent, false);
+  assert.equal(resolveConfig({ preset: 'conservative' }).enableSessions, 'auto');
+  assert.equal(resolveConfig({ preset: 'standard' }).enablePersistent, true);
+  assert.equal(resolveConfig({ preset: 'standard' }).enableSessions, 'auto');
+  assert.equal(resolveConfig({ preset: 'full' }).enableSessions, 'always');
+  assert.equal(resolveConfig({ preset: 'full' }).enablePersistent, true);
+  assert.deepEqual(resolveConfig({ preset: 'full' }).disableHostTools, ['bash', 'pwsh']);
+  // Explicit fields override the preset.
+  const tuned = resolveConfig({ preset: 'full', enableSessions: 'auto', pageSizeBytes: 1024 });
+  assert.equal(tuned.enableSessions, 'auto');
+  assert.equal(tuned.pageSizeBytes, 1024);
+  assert.equal(tuned.enablePersistent, true);
+  assert.equal(PRESETS.full.enableSessions, 'always');
+  assert.throws(() => resolveConfig({ preset: 'yolo' }), /preset must be one of "conservative", "standard", "full"/);
+  assert.throws(() => resolveConfig({ preset: 1 }), /preset must be one of/);
 });
 
 test('resolveConfig accepts valid overrides', () => {

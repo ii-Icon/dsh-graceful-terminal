@@ -37,17 +37,30 @@ const mod = payload.factory((name) => {
   return React;
 });
 let component;
+let sectionComponent;
 let dictionaries;
+let activityRegistration;
 const ctx = {
   effect: (fn) => fn(),
-  locale: { register: (_ns, dicts) => { dictionaries = dicts; return () => {}; } },
+  inject: (_names, callback) => callback({
+    effect: (fn) => fn(),
+    sessionPanelActivities: { register: (registration) => { activityRegistration = registration; return () => {}; } },
+  }),
+  on: () => () => {},
+  locale: { register: (_ns, dicts) => { dictionaries = dicts; return () => {}; }, bind: () => (key) => key },
   slots: {
     inject: (_name, callback) => callback(),
-    register: (_options, value) => { component = value; return () => {}; },
+    register: (options, value) => {
+      if (options.name === 'tool.call.toolview') component = value;
+      if (options.name === 'conversation.session.panel.section') sectionComponent = value;
+      return () => {};
+    },
   },
 };
 mod.apply(ctx);
 assert.equal(typeof component, 'function');
+assert.equal(typeof sectionComponent, 'function');
+assert.equal(typeof activityRegistration?.observe, 'function');
 
 function translator(lang) {
   return (key, params) => {
@@ -60,6 +73,10 @@ function translator(lang) {
 function summarize(node, depth = 0) {
   if (Array.isArray(node)) return node.map((child) => summarize(child, depth + 1)).filter((part) => part !== '').join(' ');
   if (node === null || node === undefined || typeof node !== 'object') return String(node ?? '');
+  if (typeof node.type === 'function') {
+    // Function components render through the fake React: call them to expand.
+    return summarize(node.type({ ...node.props, children: node.children }), depth + 1);
+  }
   const { props, children } = node;
   if (node.type === 'style' || typeof children === 'string') {
     // `style` children are the CSS text of the card; nested raw strings are
@@ -151,3 +168,32 @@ for (const entry of cases) {
   assert.doesNotMatch(text, /__DSH_GRACEFUL_/, `${entry.name}: wrapper leaked into the card`);
   console.log(`PASS ${entry.name}: ${text.replace(/\s+/g, ' ').slice(0, 160)}`);
 }
+
+// Terminal status panel (M3): the section renders term_state.status_meta facts
+// and the read-only activity mirrors them for the Session panel.
+const status = {
+  schema: 1,
+  shell: 'pwsh',
+  session_cwd: '/w',
+  persistent: { enabled: true, session_id: 'pty-1', cwd: '/w' },
+  jobs: [{ job_id: 'term_run-abc', kind: 'term_run', status: 'running', detail: '2s' }],
+  terminals: [{ session_id: 'pty-1', name: null, type: 'shell', status: 'running', control: 'agent' }],
+  env: { dsh: ['DSH_HOME', 'DSH_SESSION_ID'], session: ['DSH_SESSION_ID'] },
+  run: { kind: 'foreground', ok: false, exit_code: 3, signal: null, timed_out: false, killed: false, duration_ms: 210, cwd: '/w', persistent: true, reset: false, stdout_truncated: true, stderr_truncated: false },
+};
+for (const lang of ['zh', 'en']) {
+  const t = translator(lang);
+  const text = summarize(sectionComponent({ status, t }));
+  assert.match(text, /Shell/);
+  assert.match(text, lang === 'zh' ? /已启用/ : /Enabled/);
+  assert.match(text, /pty-1/);
+  assert.match(text, /term_run-abc/);
+  assert.match(text, /DSH_HOME/);
+  assert.match(text, lang === 'zh' ? /退出码 3/ : /Exit code 3/);
+  assert.match(text, lang === 'zh' ? /已截断/ : /Truncated/);
+  console.log(`PASS status panel (${lang}): ${text.replace(/\s+/g, ' ').slice(0, 160)}`);
+}
+assert.match(summarize(sectionComponent({ status: null, t: translator('zh') })), /尚无终端状态数据/);
+const activity = activityRegistration.observe('session-1');
+assert.equal(activity.getSnapshot().length, 0);
+console.log('PASS status panel empty state and activity registration');

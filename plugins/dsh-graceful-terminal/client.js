@@ -15,6 +15,61 @@ window.__ModuleLoader__.load({
 
     const NS = 'gracefulTerminal';
 
+    /** Read-only terminal status facts reported by the Host (term_state.status_meta), keyed by Session. */
+    const STATUS = new Map();
+    /** @type {Map<unknown, Set<() => void>>} */
+    const STATUS_LISTENERS = new Map();
+    function readStatus(sessionId) {
+      return STATUS.get(sessionId) ?? null;
+    }
+    function notifyStatus(sessionId) {
+      const listeners = STATUS_LISTENERS.get(sessionId);
+      if (listeners === undefined) return;
+      for (const listener of [...listeners]) listener();
+    }
+    function subscribeStatus(sessionId, listener) {
+      let listeners = STATUS_LISTENERS.get(sessionId);
+      if (listeners === undefined) {
+        listeners = new Set();
+        STATUS_LISTENERS.set(sessionId, listeners);
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) STATUS_LISTENERS.delete(sessionId);
+      };
+    }
+    /** Activity items derived from one Session's terminal status facts. */
+    function buildActivityItems(status, t) {
+      if (status === null || typeof status !== 'object') return [];
+      const items = [];
+      const persistent = status.persistent !== null && typeof status.persistent === 'object' ? status.persistent : undefined;
+      if (persistent !== undefined) {
+        items.push({
+          id: 'persistent',
+          status: persistent.enabled ? 'done' : 'inactive',
+          text: persistent.enabled && persistent.session_id
+            ? `${t('panel.persistentOn')} · ${persistent.session_id}${persistent.cwd ? ` · ${persistent.cwd}` : ''}`
+            : t(persistent.enabled ? 'panel.persistentOn' : 'panel.persistentOff'),
+        });
+      }
+      for (const job of Array.isArray(status.jobs) ? status.jobs : []) {
+        items.push({
+          id: `job:${job.job_id}`,
+          status: job.status === 'running' ? 'running' : job.status === 'failed' ? 'failed' : job.status === 'killed' ? 'canceled' : 'done',
+          text: `${job.job_id} [${job.kind}] ${job.status}${job.detail ? ` (${job.detail})` : ''}`,
+        });
+      }
+      for (const terminal of Array.isArray(status.terminals) ? status.terminals : []) {
+        items.push({
+          id: `terminal:${terminal.session_id}`,
+          status: terminal.status === 'running' ? 'running' : 'done',
+          text: `${terminal.session_id} [${terminal.name ?? terminal.type}] ${terminal.status}${terminal.control ? ` (${terminal.control})` : ''}`,
+        });
+      }
+      return items;
+    }
+
     /** Display copy for the terminal card; zh is the reference key set. */
     const DICTS = {
       zh: {
@@ -38,6 +93,19 @@ window.__ModuleLoader__.load({
         'run.inspect': '查看调用详情',
         'run.collapse': '收起',
         'run.expand': '展开',
+        'run.truncated': '已截断',
+        'panel.title': '终端状态',
+        'panel.shell': 'Shell',
+        'panel.cwd': '会话目录',
+        'panel.persistent': '持久 shell',
+        'panel.persistentOn': '已启用',
+        'panel.persistentOff': '未启用',
+        'panel.jobs': '后台任务',
+        'panel.terminals': '终端会话',
+        'panel.env': 'DSH 变量',
+        'panel.lastRun': '最近一次命令',
+        'panel.none': '无',
+        'panel.noData': '尚无终端状态数据（运行一次命令或调用 term_state 后显示）',
       },
       en: {
         'run.title': 'Run command',
@@ -60,6 +128,19 @@ window.__ModuleLoader__.load({
         'run.inspect': 'Inspect call',
         'run.collapse': 'Collapse',
         'run.expand': 'Expand',
+        'run.truncated': 'Truncated',
+        'panel.title': 'Terminal status',
+        'panel.shell': 'Shell',
+        'panel.cwd': 'Session cwd',
+        'panel.persistent': 'Persistent shell',
+        'panel.persistentOn': 'Enabled',
+        'panel.persistentOff': 'Disabled',
+        'panel.jobs': 'Background jobs',
+        'panel.terminals': 'Terminal sessions',
+        'panel.env': 'DSH variables',
+        'panel.lastRun': 'Last command',
+        'panel.none': 'None',
+        'panel.noData': 'No terminal state yet (run a command or call term_state to populate it)',
       },
     };
 
@@ -96,6 +177,12 @@ window.__ModuleLoader__.load({
 .gt-io-text[data-error] { color: var(--dsw-alias-state-error-primary); }
 .gt-io-divider { height: 0.5px; background: var(--dsw-alias-border-l2); }
 .gt-icon { display: inline-flex; }
+.gt-panel { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.gt-panel-empty { color: var(--dsw-alias-label-tertiary); font-size: var(--dsh-content-font-size-secondary, 13px); }
+.gt-status-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.gt-status-label { color: var(--dsw-alias-label-caption); font-size: var(--dsw-font-xs-13); line-height: 16px; }
+.gt-status-value { color: var(--dsw-alias-label-primary); font: var(--dsw-font-markdown-code-block-small); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gt-panel[data-error] .gt-status-value { color: var(--dsw-alias-state-error-primary); }
 `;
 
     /** First text block of a tool result. */
@@ -150,6 +237,54 @@ window.__ModuleLoader__.load({
         }, () => {});
       }, []);
       return { copied, copy };
+    }
+
+    /** One labelled row of the terminal status panel. */
+    function StatusRow(props) {
+      return h('div', { className: 'gt-status-row' },
+        h('span', { className: 'gt-status-label' }, props.label),
+        h('span', { className: 'gt-status-value' }, props.value));
+    }
+
+    /** Compact badge text for one persisted term_run metadata object. */
+    function runBadge(meta, t) {
+      if (meta === null || typeof meta !== 'object') return t('run.ok');
+      if (typeof meta.signal === 'string' && meta.signal !== '') return t('run.signal', { signal: meta.signal });
+      if (meta.timed_out === true && typeof meta.timeout_ms === 'number') return t('run.timedOut', { ms: meta.timeout_ms });
+      if (meta.kind === 'promoted') return t('run.promoted');
+      if (meta.kind === 'background') return t('run.promoted');
+      if (typeof meta.exit_code === 'number' && meta.exit_code !== 0) return t('run.exitCode', { code: meta.exit_code });
+      return meta.ok === false ? t('run.failed') : t('run.ok');
+    }
+
+    /** Read-only terminal status facts for the Session panel section. */
+    function TerminalStatusSection(props) {
+      const { status, t } = props;
+      if (status === null || typeof status !== 'object') {
+        return h('div', { className: 'gt-panel' }, h('span', { className: 'gt-panel-empty' }, t('panel.noData')));
+      }
+      const persistent = status.persistent !== null && typeof status.persistent === 'object' ? status.persistent : undefined;
+      const jobs = Array.isArray(status.jobs) ? status.jobs : [];
+      const terminals = Array.isArray(status.terminals) ? status.terminals : [];
+      const env = status.env !== null && typeof status.env === 'object' ? status.env : {};
+      const dsh = Array.isArray(env.dsh) ? env.dsh : [];
+      const run = status.run !== null && typeof status.run === 'object' ? status.run : undefined;
+      const persistentValue = persistent === undefined
+        ? t('panel.none')
+        : `${t(persistent.enabled ? 'panel.persistentOn' : 'panel.persistentOff')}${persistent.session_id ? ` · ${persistent.session_id}` : ''}${persistent.cwd ? ` · ${persistent.cwd}` : ''}`;
+      return h('div', { className: 'gt-panel' },
+        h(StatusRow, { label: t('panel.shell'), value: status.shell ?? t('panel.none') }),
+        h(StatusRow, { label: t('panel.cwd'), value: status.session_cwd ?? t('panel.none') }),
+        h(StatusRow, { label: t('panel.persistent'), value: persistentValue }),
+        h(StatusRow, { label: t('panel.jobs'), value: jobs.length === 0 ? t('panel.none') : jobs.map((job) => `${job.job_id} [${job.kind}] ${job.status}${job.detail ? ` (${job.detail})` : ''}`).join('\n') }),
+        h(StatusRow, { label: t('panel.terminals'), value: terminals.length === 0 ? t('panel.none') : terminals.map((terminal) => `${terminal.session_id} [${terminal.name ?? terminal.type}] ${terminal.status}${terminal.control ? ` (${terminal.control})` : ''}`).join('\n') }),
+        h(StatusRow, { label: t('panel.env'), value: dsh.length === 0 ? t('panel.none') : dsh.join(', ') }),
+        h(StatusRow, {
+          label: t('panel.lastRun'),
+          value: run === undefined
+            ? t('panel.none')
+            : [runBadge(run, t), `${run.duration_ms}ms`, run.persistent === true ? 'persistent' : '', run.stdout_truncated === true || run.stderr_truncated === true ? t('run.truncated') : ''].filter((part) => part !== '').join(' · '),
+        }));
     }
 
     /** Inline terminal icon so the card does not import Harness Client values. */
@@ -259,6 +394,42 @@ window.__ModuleLoader__.load({
           { name: 'tool.call.toolview', key: 'term_run', locale: NS },
           TermRunRow,
         ));
+        ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register(
+          {
+            name: 'conversation.session.panel.section',
+            id: 'graceful-terminal.status',
+            order: 310,
+            label: () => ctx.locale.bind(NS)('panel.title'),
+            locale: NS,
+          },
+          TerminalStatusSection,
+        ));
+        // Terminal status as a Session panel activity: the read-only facts of
+        // term_state.status_meta reported by the Host (tools/change) and the
+        // runtime state of the latest term_run. The panel lists it beside
+        // background jobs, whose tooling it mirrors.
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['sessionPanelActivities'], (scope) => {
+            scope.effect(() => scope.sessionPanelActivities.register({
+              id: 'graceful-terminal',
+              order: 320,
+              title: () => ctx.locale.bind(NS)('panel.title'),
+              observe: (sessionId) => ({
+                getSnapshot: () => buildActivityItems(readStatus(sessionId), ctx.locale.bind(NS)),
+                subscribe: (listener) => subscribeStatus(sessionId, listener),
+              }),
+            }), 'graceful-terminal: activity');
+          });
+        }
+        if (typeof ctx.on === 'function') {
+          ctx.on('tools/change', (payload) => {
+            const sessionId = payload !== null && typeof payload === 'object' ? payload.sessionId : undefined;
+            const status = payload !== null && typeof payload === 'object' ? payload.status : undefined;
+            if (sessionId === undefined || status === null || typeof status !== 'object') return;
+            STATUS.set(sessionId, status);
+            notifyStatus(sessionId);
+          });
+        }
       },
     };
   },

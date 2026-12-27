@@ -208,11 +208,12 @@ GracefulTerminal 插件（Host 半）
 |---|---|---|
 | `defaultTimeoutMs` | 获得执行器的 `timeoutMs` 默认值（不覆盖执行器） | 仅仅作为工具描述中展示的默认值；实际上限仍由执行器裁剪 |
 | `pageSizeBytes` | 16384 | `term_output` 分页读取的单页上限（受执行器溢出上限约束） |
-| `enablePersistent` | false | 是否向模型提供持久 shell 选项 |
+| `enablePersistent` | true | 是否向模型提供持久 shell 选项（`term_run` 的 `persist` 参数） |
 | `terminalBackendType` | `shell` | 持久 shell 使用的 `ctx.terminals` 后端类型（必须是已注册后端之一） |
 | `enableSessions` | auto | `auto` = `ctx.terminals` 可用时提供 `term_session`（经 `ctx.inject`，服务晚于插件加载挂载也会补注册，服务卸载时移除）；`always` 要求它，否则加载失败 |
 | `guide` | true | 是否注册 system prompt 指导 section |
 | `disableHostTools` | `["bash", "pwsh"]` | 要隐藏的宿主工具名（仅限 `bash`/`pwsh`）；默认隐藏一次性宿主工具，设 `[]` 恢复共存 |
+| `preset` | 未设置 | 一行配置起点：`conservative`（持久 shell 关、会话 auto）、`standard`（持久 shell 开、会话 auto，等同默认）、`full`（持久 shell 开、会话 always、隐藏宿主 `bash`/`pwsh`）；显式写出的字段覆盖预设值 |
 
 ### 3.8.1 启用终端服务与持久 shell
 
@@ -223,7 +224,7 @@ GracefulTerminal 插件（Host 半）
    - `optional-terminal-panel`（`@deepseek-ai/dsh-terminal-panel`，`preferredShells` 在 Windows 为 `['pwsh', 'powershell']`）是托管侧栏终端的后端，持久 shell 的 `shell` 后端由其提供；
    - `optional-tool-terminal`（`@deepseek-ai/dsh-tool-terminal`）注册 6 个 `terminal_*` 工具。
    优先用 DSH 工具/CLI 改 profile 选择（`plugin_manager` 的 `set_bundle`，或退出 Desktop 后用 `dsh plugin --profile <name> add @deepseek-ai/dsh-experimental-terminal-bundle`）；Desktop profile 由 Electron 独占，运行中管理命令会被拒绝。该 bundle 在插件管理器 `HIDDEN_BUNDLES` 中，`list_bundles` 可能看不到，此时按该包 README 写明的方式编辑 `dsh.profile.bundles` 并重启。插件自身不读写 profile 的 `cordis.patch.yml`（规范 §4）。
-2. **开启插件持久 shell**：`enablePersistent` 默认 `false`。在 profile `cordis.patch.yml`（或 `--patch` overlay）按插件行 id `graceful-terminal` 写 `config: { enablePersistent: true }`，或在插件配置 UI 修改。覆盖时 config 整体替换、不深合并，需重述全部要改的字段。
+2. **开启插件持久 shell**：`enablePersistent` 默认 `true`；要关闭可写 `enablePersistent: false` 或 `preset: conservative`。在 profile `cordis.patch.yml`（或 `--patch` overlay）按插件行 id `graceful-terminal` 写 `config: { enablePersistent: true }`，或在插件配置 UI 修改。覆盖时 config 整体替换、不深合并，需重述全部要改的字段。
 3. **方言与后端**：持久 shell 的后端类型由 `terminalBackendType` 配置（默认 `shell`，须已注册）；方言取宿主 `shell` 服务的 `program.dialect`（Windows 若宿主用 bash 则用 bash）。`@deepseek-ai/dsh-terminal-bash` 的 `shellDialect` 默认恒为 `bash`（Windows 也如此），`preferredShells` 只影响侧栏终端的壳选择；若需要 pwsh 方言的持久 shell，应在补丁层按 id 覆盖相应行（`config` 整体替换）。
 4. **与隔离组共享 `terminals` 隔离域（必需）**：该组带 `isolate: { terminals: true }`，`ctx.terminals` 只对组内子插件可见；本插件是 profile 顶层条目（组外），必须让两者使用同一个字符串 isolate 标签才能看到同一 `terminals` 实例（profile `cordis.patch.yml` 覆盖 `graceful-terminal` 与 `optional-persistent-terminals` 的 `isolate: { terminals: graceful-terminal-terminals }`；或把插件条目 `insert` 进组并禁用顶层条目）。这是 Cordis 的 LocalRealm（`true`，按 entry id）与 GlobalRealm（字符串标签，同标签共享）之别。组外其他插件仍看不到该实例。
 5. **边界**：bundle 启用后改变运行中会话的工具列表（新增 `terminal_*`），会令其已缓存请求前缀失效一次（bundle README 所述）。`enablePersistent` 与 `enableSessions` 依赖同一个 `ctx.terminals` 服务。真实 PTY 端到端与 pwsh 持久 shell 尚未在本工作区实测，现有验证为假 `ctx.terminals` 单测与宿主 schema 校验。
@@ -253,10 +254,10 @@ GracefulTerminal 插件（Host 半）
 - `term_session`（基于 `ctx.terminals`；未挂载时自动不注册并给出配置说明）；
 - `enablePersistent` 下的持久 shell 封装与 reset 语义。
 
-**M3 体验打磨**：
-- 更精细的 `presentationMeta` 卡片数据（退出码、耗时、截断徽标建议）；
-- 与 `terminal-panel` 的只读状态对齐；可选的终端状态面板（评估）；
-- 配置预设（保守/标准/全量）。
+**M3 体验打磨**（已实现）：
+- 更精细的 `presentationMeta` 卡片数据（`headline`、`truncated`、退出码、耗时、截断徽标建议）；
+- 与 `terminal-panel` 的只读状态对齐（`term_state.status_meta`）；终端状态面板（只读，`conversation.session.panel.section` 的 `graceful-terminal.status` 段 + `sessionPanelActivities` 的 `graceful-terminal` 活动，镜像持久 shell/后台任务/终端会话与最近一次 `term_run` 徽标）；
+- 配置预设（`preset: conservative | standard | full`，显式字段覆盖预设）。
 
 ### 3.11 已决问题
 
@@ -273,7 +274,7 @@ GracefulTerminal 插件（Host 半）
    - 指引区声明优先级："优先用 `term_session`；只有需要按键/TUI、多终端并行、或显式复用已有终端时才用宿主 `terminal_*`"。
    - `term_state` 的 `notes` 列出两者共存。
 5. **分页游标只在当前会话内有效**，不跨进程重启保留。游标是内存视图缓存，重启后 `term_output` 返回 `CURSOR_UNKNOWN` 并提示重新执行命令；V1 不引入持久化游标（避免会话外状态与残留文件）。
-6. **`enablePersistent` 默认保持 `false`**。持久 shell 风险较高（前台交互进程会阻塞并最终重置 shell、环境漂移），M2 先以显式开关提供，等实际使用反馈后再评估默认值。
+6. **`enablePersistent` 默认 `true`**（M3 起；早期 V1/M2 为 `false`）。持久 shell 的 `persist` 是 `term_run` 的可选参数，不写 `persist` 时仍走一次性执行器；超时/取消/退出会重置并在结果中明示 `reset: true`；要关闭可显式 `enablePersistent: false` 或 `preset: conservative`。
 7. **`term_run` 不注册 `timeout-policy`**。V1 由执行器超时与 `on_timeout` 控制；工具级 `timeout-policy` 的语义与执行器超时不同，且对第三方插件工具是否生效尚未核对（见 [V1-SPEC.md](V1-SPEC.md) §9），核对结果出来前不做第二个超时层。`timeout` 参数仍映射为请求的 `timeoutMs`，上限由 `ctx.shell.resolve` 裁剪。
 8. **V1 只支持 `script` 经 stdin 执行**，不提供 `inputs` 内联数据与 `files` 临时目录参数。
    - 理由：大多数解析/计算任务可由脚本内嵌常量或经 `stdin` 完成；`files` 会重新引入"落盘临时文件"的问题，与 G8 冲突。

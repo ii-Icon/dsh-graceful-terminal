@@ -135,6 +135,15 @@ export function presentRunCall(args) {
   if (args.run_in_background === true) {
     return { card: 'generic', title: clipped, kind: 'execute', rawInput: title };
   }
+  if (args.persist === true) {
+    return {
+      card: 'terminal',
+      title: clipped,
+      description: args.description,
+      ...(args.workdir !== undefined ? { cwd: args.workdir } : {}),
+      persist: true,
+    };
+  }
   return {
     card: 'terminal',
     title: clipped,
@@ -163,6 +172,77 @@ export function presentRunResult(_args, result) {
   if (value.signal) return { card: 'terminal', output, signal: value.signal };
   const exitCode = value.exit_code === null || value.exit_code === undefined ? 0 : value.exit_code;
   return { card: 'terminal', output, exitCode };
+}
+
+/**
+ * Read-only facts for the terminal status panel: what the session knows
+ * about its terminal environment plus the runtime badge of the newest
+ * settled term_run. Fields are JSON-compatible and derived from the tool's
+ * persisted result metadata (no text bodies, cursors, or spill paths).
+ * @param {object} state a term_state snapshot (see createStateTool).
+ * @param {object[]} [runs] persisted term_run presentation metadata, oldest first.
+ * @returns {object} JSON-compatible status facts.
+ */
+export function terminalStatusMeta(state, runs = []) {
+  const value = state !== null && typeof state === 'object' ? state : {};
+  const persistent = value.persistent !== null && typeof value.persistent === 'object' ? value.persistent : undefined;
+  const shell = persistent?.shell;
+  const jobs = Array.isArray(value.jobs) ? value.jobs : [];
+  const terminals = Array.isArray(value.terminals) ? value.terminals : [];
+  const env = value.env !== null && typeof value.env === 'object' ? value.env : {};
+  const dsh = Array.isArray(env.dsh) ? env.dsh : [];
+  const session = Array.isArray(env.session) ? env.session : [];
+  const list = Array.isArray(runs) ? runs : [];
+  const lastRun = list.length === 0 ? undefined : list[list.length - 1];
+  const run = lastRun !== null && typeof lastRun === 'object'
+    ? {
+      kind: typeof lastRun.kind === 'string' ? lastRun.kind : 'foreground',
+      ok: lastRun.ok === true,
+      exit_code: typeof lastRun.exit_code === 'number' ? lastRun.exit_code : null,
+      signal: typeof lastRun.signal === 'string' ? lastRun.signal : null,
+      timed_out: lastRun.timed_out === true,
+      killed: lastRun.killed === true,
+      duration_ms: typeof lastRun.duration_ms === 'number' ? lastRun.duration_ms : 0,
+      cwd: typeof lastRun.cwd === 'string' ? lastRun.cwd : null,
+      persistent: lastRun.persistent === true,
+      reset: lastRun.reset === true,
+      stdout_truncated: lastRun.stdout?.truncated === true,
+      stderr_truncated: lastRun.stderr?.truncated === true,
+    }
+    : null;
+  return {
+    schema: 1,
+    shell: typeof value.shell === 'string' ? value.shell : null,
+    session_cwd: typeof value.session_cwd === 'string' ? value.session_cwd : null,
+    persistent: {
+      enabled: persistent?.enabled === true,
+      session_id: typeof shell === 'object' && shell !== null && typeof shell.session_id === 'string' ? shell.session_id : null,
+      cwd: typeof shell === 'object' && shell !== null && typeof shell.cwd === 'string' ? shell.cwd : null,
+    },
+    jobs: jobs
+      .filter((job) => job !== null && typeof job === 'object')
+      .map((job) => ({
+        job_id: typeof job.job_id === 'string' ? job.job_id : '',
+        kind: typeof job.kind === 'string' ? job.kind : '',
+        status: typeof job.status === 'string' ? job.status : '',
+        ...(typeof job.detail === 'string' ? { detail: job.detail } : {}),
+      })),
+    terminals: terminals
+      .filter((terminal) => terminal !== null && typeof terminal === 'object')
+      .map((terminal) => ({
+        session_id: typeof terminal.session_id === 'string' ? terminal.session_id : '',
+        name: typeof terminal.name === 'string' ? terminal.name : null,
+        type: typeof terminal.type === 'string' ? terminal.type : '',
+        status: typeof terminal.status === 'string' ? terminal.status : '',
+        ...(typeof terminal.cwd === 'string' ? { cwd: terminal.cwd } : {}),
+        control: typeof terminal.control === 'string' ? terminal.control : null,
+      })),
+    env: {
+      dsh: dsh.filter((item) => typeof item?.name === 'string').map((item) => item.name),
+      session: session.filter((item) => typeof item === 'string'),
+    },
+    run,
+  };
 }
 
 /**

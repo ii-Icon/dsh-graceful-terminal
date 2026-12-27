@@ -9,7 +9,7 @@
 import { CursorUnknownError, HarnessError, SandboxEscalationError, ScriptRuntimeUnavailableError, ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from './errors.js';
 import { jobDeltaText, startAttachedJob } from './jobs.js';
 import { PageStore } from './pages.js';
-import { presentRunCall, presentRunResult, renderOutputPage, renderRunResult, renderState } from './render.js';
+import { presentRunCall, presentRunResult, renderOutputPage, renderRunResult, renderState, runHeadline, terminalStatusMeta } from './render.js';
 import { assertScriptRuntime, executableFor, shellDialectOf } from './runtime.js';
 import { scriptPrologue } from './scripts.js';
 import { ESCALATION_TARGETS, approveEscalation, buildShellRequest, ensureSessionCwd, escalationAvailable, mapAbort, resolveSandboxPolicy, resolveWorkdir, sandboxModeOf, summarizeResult, validateEscalationArgs } from './shell.js';
@@ -404,8 +404,10 @@ export function presentMeta(value, escalationAdvertised = false) {
     language: value.language,
     cwd: value.cwd,
     timeout_ms: value.timeout_ms,
+    headline: runHeadline(value),
     stdout: { bytes: value.stdout?.bytes ?? 0, truncated: value.stdout?.truncated ?? false },
     stderr: { bytes: value.stderr?.bytes ?? 0, truncated: value.stderr?.truncated ?? false },
+    ...(value.stdout?.truncated === true || value.stderr?.truncated === true ? { truncated: true } : {}),
     ...(value.sandbox !== undefined ? { sandbox_denied: value.sandbox.denied === true } : {}),
     ...(value.job_id !== undefined ? { job_id: value.job_id } : {}),
     ...(value.persistent !== undefined ? { persistent: value.persistent === true } : {}),
@@ -846,6 +848,95 @@ export function createOutputTool(options) {
 }
 
 /**
+ * JSON Schema of `term_state.status_meta`: the read-only facts the Web
+ * terminal status panel renders (the same value as the persisted
+ * presentation metadata of the latest term_run, when the host supplies it).
+ */
+const STATUS_META_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['schema', 'shell', 'session_cwd', 'persistent', 'jobs', 'terminals', 'env', 'run'],
+  properties: {
+    schema: { type: 'integer', const: 1 },
+    shell: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+    session_cwd: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+    persistent: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['enabled', 'session_id', 'cwd'],
+      properties: {
+        enabled: { type: 'boolean' },
+        session_id: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+        cwd: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+      },
+    },
+    jobs: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['job_id', 'kind', 'status'],
+        properties: {
+          job_id: { type: 'string' },
+          kind: { type: 'string' },
+          status: { type: 'string' },
+          detail: { type: 'string' },
+        },
+      },
+    },
+    terminals: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['session_id', 'name', 'type', 'status', 'control'],
+        properties: {
+          session_id: { type: 'string' },
+          name: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          type: { type: 'string' },
+          status: { type: 'string' },
+          cwd: { type: 'string' },
+          control: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+        },
+      },
+    },
+    env: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['dsh', 'session'],
+      properties: {
+        dsh: { type: 'array', items: { type: 'string' } },
+        session: { type: 'array', items: { type: 'string' } },
+      },
+    },
+    run: {
+      oneOf: [
+        { type: 'null' },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'ok', 'exit_code', 'signal', 'timed_out', 'killed', 'duration_ms', 'cwd', 'persistent', 'reset', 'stdout_truncated', 'stderr_truncated'],
+          properties: {
+            kind: { type: 'string' },
+            ok: { type: 'boolean' },
+            exit_code: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+            signal: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+            timed_out: { type: 'boolean' },
+            killed: { type: 'boolean' },
+            duration_ms: { type: 'integer' },
+            cwd: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+            persistent: { type: 'boolean' },
+            reset: { type: 'boolean' },
+            stdout_truncated: { type: 'boolean' },
+            stderr_truncated: { type: 'boolean' },
+          },
+        },
+      ],
+    },
+  },
+};
+
+/**
  * Build the `term_state` tool definition. Read-only: reports the shell
  * dialect, session cwd, live jobs, terminal sessions, and environment
  * variable names (never values).
@@ -863,7 +954,7 @@ export function createStateTool(options) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['shell', 'session_cwd', 'persistent', 'jobs', 'terminals', 'env', 'notes'],
+        required: ['shell', 'session_cwd', 'persistent', 'jobs', 'terminals', 'env', 'notes', 'status_meta'],
         properties: {
           shell: { oneOf: [{ type: 'string' }, { type: 'null' }] },
           session_cwd: { oneOf: [{ type: 'string' }, { type: 'null' }] },
@@ -941,6 +1032,7 @@ export function createStateTool(options) {
             },
           },
           notes: { type: 'array', items: { type: 'string' } },
+          status_meta: STATUS_META_SCHEMA,
         },
       },
       render: (_args, value) => [{ type: 'text', text: renderState(value) }],
@@ -1010,7 +1102,7 @@ export function createStateTool(options) {
         : [];
       const persistentEnabled = config?.enablePersistent === true && persistent !== undefined;
       const persistentShell = persistentEnabled && agent !== undefined ? persistent.state(agent) ?? null : null;
-      return {
+      const state = {
         shell: shell?.program?.dialect ?? shell?.sandboxMode ?? null,
         session_cwd: sessionCwd,
         persistent: { enabled: persistentEnabled, shell: persistentShell },
@@ -1019,6 +1111,7 @@ export function createStateTool(options) {
         env: { dsh, session },
         notes,
       };
+      return { ...state, status_meta: terminalStatusMeta(state) };
     },
   };
 }
