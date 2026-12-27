@@ -44,6 +44,7 @@ export function outcomeLines(result, options = {}) {
     lines.push(`still running; moved to background job ${result.job_id}`);
   }
   if (result.persistent === true) lines.push('persistent shell');
+  if (result.mode === 'snapshot') lines.push('persistent mode: snapshot (cwd and exported variables persist; no interactive programs)');
   if (result.reset === true) lines.push('shell reset: ' + (result.reset_reason ?? 'persistent shell was reset') + ' — the next persist call starts fresh');
   if (result.sandbox?.denied) {
     lines.push(`sandbox: file access denied under ${result.sandbox.mode} mode`);
@@ -105,7 +106,8 @@ export function renderState(value) {
   const lines = [`shell: ${value.shell ?? '(none)'}`, `session cwd: ${value.session_cwd ?? '(none)'}`];
   if (value.persistent !== undefined) {
     const shellText = value.persistent.shell === null ? '(none)' : value.persistent.shell.session_id + ' cwd ' + value.persistent.shell.cwd;
-    lines.push('persistent shell: ' + (value.persistent.enabled ? 'enabled' : 'disabled') + '; ' + shellText);
+    const modeText = typeof value.persistent.mode === 'string' ? ` (${value.persistent.mode})` : '';
+    lines.push('persistent shell: ' + (value.persistent.enabled ? 'enabled' : 'disabled') + modeText + '; ' + shellText);
   }
   lines.push(`jobs: ${value.jobs.length === 0 ? '(none)' : ''}`);
   for (const job of value.jobs) {
@@ -205,6 +207,7 @@ export function terminalStatusMeta(state, runs = []) {
       duration_ms: typeof lastRun.duration_ms === 'number' ? lastRun.duration_ms : 0,
       cwd: typeof lastRun.cwd === 'string' ? lastRun.cwd : null,
       persistent: lastRun.persistent === true,
+      mode: typeof lastRun.mode === 'string' ? lastRun.mode : null,
       reset: lastRun.reset === true,
       stdout_truncated: lastRun.stdout?.truncated === true,
       stderr_truncated: lastRun.stderr?.truncated === true,
@@ -216,6 +219,7 @@ export function terminalStatusMeta(state, runs = []) {
     session_cwd: typeof value.session_cwd === 'string' ? value.session_cwd : null,
     persistent: {
       enabled: persistent?.enabled === true,
+      mode: typeof persistent?.mode === 'string' ? persistent.mode : null,
       session_id: typeof shell === 'object' && shell !== null && typeof shell.session_id === 'string' ? shell.session_id : null,
       cwd: typeof shell === 'object' && shell !== null && typeof shell.cwd === 'string' ? shell.cwd : null,
     },

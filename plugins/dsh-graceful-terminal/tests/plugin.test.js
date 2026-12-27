@@ -263,7 +263,7 @@ test('apply registers three tools, the guide section and hides host shell tools 
     },
   };
   const ctx = makeCtx({ shell: makeShell(), agents: [] });
-  apply(ctx, {});
+  apply(ctx, { disableHostTools: ['bash', 'pwsh'] });
   assert.deepEqual(ctx.state.tools.map((tool) => tool.name), ['term_run', 'term_output', 'term_state']);
   assert.deepEqual(ctx.state.sections.map((section) => section.name), ['graceful-terminal.guide']);
   assert.equal(ctx.state.sections[0].order, 1050);
@@ -293,7 +293,7 @@ test('apply covers existing agents and honours an empty disableHostTools list', 
       return service === 'agents' ? { list: () => ctx.agents } : ctx.get(service);
     },
   };
-  apply(withAgents, {});
+  apply(withAgents, { disableHostTools: ['bash', 'pwsh'] });
   assert.deepEqual(restricted, [{ deny: ['bash'] }, { deny: ['pwsh'] }]);
   const unrestricted = [];
   const ctx2 = makeCtx({ shell: makeShell(), agents: [{ id: 'b', ctx: { tools: { restrict: (f) => { unrestricted.push(f); return () => {}; } } } }] });
@@ -317,7 +317,7 @@ test('apply tolerates a host tool name that is not registered yet', () => {
     },
   };
   const ctx = makeCtx({ shell: makeShell(), agents: [] });
-  apply(ctx, {});
+  apply(ctx, { disableHostTools: ['bash', 'pwsh'] });
   for (const listener of ctx.state.on.get('agent/created') ?? []) listener({ agent });
   assert.deepEqual(restricted, [{ deny: ['pwsh'] }]);
 });
@@ -748,8 +748,11 @@ test('term_state reports a cwd failure as a note instead of failing', async () =
   assert.ok(state.notes.some((n) => n.includes('directory vanished')));
 });
 
-test('default config hides bash and pwsh; empty list restores coexistence', () => {
-  assert.deepEqual(DEFAULT_CONFIG.disableHostTools, ['bash', 'pwsh']);
+test('default config does not hide host tools; standard and full presets hide bash and pwsh', () => {
+  assert.deepEqual(DEFAULT_CONFIG.disableHostTools, []);
+  assert.equal(DEFAULT_CONFIG.persistentMode, 'auto');
+  assert.equal(resolveConfig({ preset: 'standard' }).disableHostTools.length, 2);
+  assert.equal(resolveConfig({ preset: 'full' }).disableHostTools.length, 2);
   assert.equal(validateRunArgs({ description, command: 'x' }).violations.length, 0);
 });
 

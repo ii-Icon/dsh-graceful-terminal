@@ -203,17 +203,17 @@ test('terminalStatusMeta flattens term_state facts and the latest run badge', ()
     schema: 1,
     shell: 'bash',
     session_cwd: '/work',
-    persistent: { enabled: true, session_id: 't-1', cwd: '/work' },
+    persistent: { enabled: true, mode: null, session_id: 't-1', cwd: '/work' },
     jobs: [{ job_id: 'term_run-1', kind: 'term_run', status: 'running', detail: '2s' }],
     terminals: [{ session_id: 't-2', name: 'gdb', type: 'shell', status: 'running', control: 'agent' }],
     env: { dsh: ['DSH_HOME', 'DSH_SESSION_ID'], session: ['DSH_SESSION_ID'] },
     run: {
       kind: 'foreground', ok: false, exit_code: 3, signal: null, timed_out: false, killed: false, duration_ms: 45,
-      cwd: '/work/project', persistent: true, reset: true, stdout_truncated: true, stderr_truncated: false,
+      cwd: '/work/project', persistent: true, mode: null, reset: true, stdout_truncated: true, stderr_truncated: false,
     },
   });
   const empty = terminalStatusMeta({ shell: null, session_cwd: null, persistent: { enabled: false, shell: null }, jobs: [], terminals: [], env: { dsh: [], session: [] }, notes: [] }, []);
-  assert.deepEqual(empty.persistent, { enabled: false, session_id: null, cwd: null });
+  assert.deepEqual(empty.persistent, { enabled: false, mode: null, session_id: null, cwd: null });
   assert.equal(empty.run, null);
   assert.deepEqual(empty.env, { dsh: [], session: [] });
   assert.equal('notes' in empty, false);

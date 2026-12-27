@@ -534,6 +534,7 @@ test('term_run with persist requires the enabled registry and renders persistent
       });
     },
     state: () => ({ session_id: 't-1', cwd: '/work/project' }),
+    mode: () => 'pty',
   };
   const fullCtx = { get: (name) => (name === 'shell' ? shell : undefined) };
   const tool2 = createRunTool({ ctx: fullCtx, config: resolveConfig({ enablePersistent: true }), pages, persistent });
@@ -553,14 +554,14 @@ test('term_run with persist requires the enabled registry and renders persistent
   // The state tool reports the persistent shell section.
   const stateTool = createStateTool({ ctx: stateCtx, config: resolveConfig({ enablePersistent: true }), pages, persistent });
   const state = await stateTool.execute({}, makeExec(agent));
-  assert.deepEqual(state.persistent, { enabled: true, shell: { session_id: 't-1', cwd: '/work/project' } });
-  assert.deepEqual(state.status_meta.persistent, { enabled: true, session_id: 't-1', cwd: '/work/project' });
+  assert.deepEqual(state.persistent, { enabled: true, mode: 'pty', shell: { session_id: 't-1', cwd: '/work/project' } });
+  assert.deepEqual(state.status_meta.persistent, { enabled: true, mode: 'pty', session_id: 't-1', cwd: '/work/project' });
   assert.equal(state.status_meta.schema, 1);
   assert.equal(state.status_meta.run, null);
-  assert.ok(renderState(state).includes('persistent shell: enabled; t-1 cwd /work/project'));
+  assert.ok(renderState(state).includes('persistent shell: enabled (pty); t-1 cwd /work/project'));
   const disabled = await createStateTool({ ctx: stateCtx, config: resolveConfig({ enablePersistent: false }), pages }).execute({}, makeExec(agent));
-  assert.deepEqual(disabled.persistent, { enabled: false, shell: null });
-  assert.deepEqual(disabled.status_meta.persistent, { enabled: false, session_id: null, cwd: null });
+  assert.deepEqual(disabled.persistent, { enabled: false, mode: null, shell: null });
+  assert.deepEqual(disabled.status_meta.persistent, { enabled: false, mode: null, session_id: null, cwd: null });
 });
 
 test('renderRunResult marks a reset persistent shell', () => {

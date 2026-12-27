@@ -8,18 +8,19 @@
 
 const TOOL_NAME = /^[a-z][a-z0-9_]*$/;
 
-/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, terminalBackendType: string }>} */
+/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, persistentMode: 'auto' | 'pty' | 'snapshot', terminalBackendType: string }>} */
 export const DEFAULT_CONFIG = Object.freeze({
   defaultTimeoutMs: 120000,
   maxTimeoutMs: 600000,
   pageSizeBytes: 16384,
   guide: true,
-  disableHostTools: Object.freeze(['bash', 'pwsh']),
+  disableHostTools: Object.freeze([]),
   pythonPath: undefined,
   nodePath: undefined,
   pumpIntervalMs: 250,
   enableSessions: 'auto',
   enablePersistent: true,
+  persistentMode: 'auto',
   terminalBackendType: 'shell',
 });
 
@@ -27,24 +28,33 @@ export const DEFAULT_CONFIG = Object.freeze({
  * Named configuration presets: one-line starting points for `preset` in
  * cordis.yml. Explicit fields win over the preset, so a preset can be tuned
  * per field. Each preset is a complete resolved configuration.
- * @type {Readonly<Record<'conservative' | 'standard' | 'full', Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: undefined, nodePath: undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, terminalBackendType: string }>>>}
+ * @type {Readonly<Record<'compat' | 'conservative' | 'standard' | 'full', Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: undefined, nodePath: undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, persistentMode: 'auto' | 'pty' | 'snapshot', terminalBackendType: string }>>>}
  */
 export const PRESETS = Object.freeze({
+  compat: Object.freeze({
+    ...DEFAULT_CONFIG,
+    disableHostTools: Object.freeze([]),
+    enablePersistent: true,
+    persistentMode: 'auto',
+  }),
   conservative: Object.freeze({
     ...DEFAULT_CONFIG,
+    disableHostTools: Object.freeze([]),
     enablePersistent: false,
     enableSessions: 'auto',
   }),
   standard: Object.freeze({
     ...DEFAULT_CONFIG,
+    disableHostTools: Object.freeze(['bash', 'pwsh']),
     enablePersistent: true,
     enableSessions: 'auto',
   }),
   full: Object.freeze({
     ...DEFAULT_CONFIG,
+    disableHostTools: Object.freeze(['bash', 'pwsh']),
     enablePersistent: true,
     enableSessions: 'always',
-    disableHostTools: Object.freeze(['bash', 'pwsh']),
+    persistentMode: 'pty',
   }),
 });
 
@@ -116,6 +126,10 @@ export function resolveConfig(raw) {
   if (typeof enablePersistent !== 'boolean') {
     throw new Error(`dsh-graceful-terminal: enablePersistent must be a boolean, got ${JSON.stringify(enablePersistent)}`);
   }
+  const persistentMode = input.persistentMode ?? base.persistentMode;
+  if (persistentMode !== 'auto' && persistentMode !== 'pty' && persistentMode !== 'snapshot') {
+    throw new Error(`dsh-graceful-terminal: persistentMode must be "auto", "pty", or "snapshot", got ${JSON.stringify(persistentMode)}`);
+  }
   const terminalBackendType = input.terminalBackendType ?? base.terminalBackendType;
   if (typeof terminalBackendType !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(terminalBackendType)) {
     throw new Error(`dsh-graceful-terminal: terminalBackendType must be a terminal backend type name, got ${JSON.stringify(terminalBackendType)}`);
@@ -131,6 +145,7 @@ export function resolveConfig(raw) {
     pumpIntervalMs: pickNumber('pumpIntervalMs', 10, true),
     enableSessions,
     enablePersistent,
+    persistentMode,
     terminalBackendType,
   };
 }

@@ -9,13 +9,18 @@ test('resolveConfig fills defaults from an empty config', () => {
 });
 
 test('presets fill omitted fields and explicit fields win', () => {
-  assert.deepEqual(PRESET_NAMES, ['conservative', 'standard', 'full']);
+  assert.deepEqual(PRESET_NAMES, ['compat', 'conservative', 'standard', 'full']);
+  assert.deepEqual(resolveConfig({ preset: 'compat' }).disableHostTools, []);
+  assert.equal(resolveConfig({ preset: 'compat' }).enablePersistent, true);
+  assert.equal(resolveConfig({ preset: 'compat' }).persistentMode, 'auto');
   assert.equal(resolveConfig({ preset: 'conservative' }).enablePersistent, false);
   assert.equal(resolveConfig({ preset: 'conservative' }).enableSessions, 'auto');
+  assert.deepEqual(resolveConfig({ preset: 'standard' }).disableHostTools, ['bash', 'pwsh']);
   assert.equal(resolveConfig({ preset: 'standard' }).enablePersistent, true);
   assert.equal(resolveConfig({ preset: 'standard' }).enableSessions, 'auto');
   assert.equal(resolveConfig({ preset: 'full' }).enableSessions, 'always');
   assert.equal(resolveConfig({ preset: 'full' }).enablePersistent, true);
+  assert.equal(resolveConfig({ preset: 'full' }).persistentMode, 'pty');
   assert.deepEqual(resolveConfig({ preset: 'full' }).disableHostTools, ['bash', 'pwsh']);
   // Explicit fields override the preset.
   const tuned = resolveConfig({ preset: 'full', enableSessions: 'auto', pageSizeBytes: 1024 });
@@ -23,8 +28,9 @@ test('presets fill omitted fields and explicit fields win', () => {
   assert.equal(tuned.pageSizeBytes, 1024);
   assert.equal(tuned.enablePersistent, true);
   assert.equal(PRESETS.full.enableSessions, 'always');
-  assert.throws(() => resolveConfig({ preset: 'yolo' }), /preset must be one of "conservative", "standard", "full"/);
+  assert.throws(() => resolveConfig({ preset: 'yolo' }), /preset must be one of "compat", "conservative", "standard", "full"/);
   assert.throws(() => resolveConfig({ preset: 1 }), /preset must be one of/);
+  assert.throws(() => resolveConfig({ persistentMode: 'magic' }), /persistentMode must be "auto", "pty", or "snapshot"/);
 });
 
 test('resolveConfig accepts valid overrides', () => {

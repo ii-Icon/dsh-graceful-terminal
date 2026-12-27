@@ -736,6 +736,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
   return {
     run,
     reset,
+    mode: () => 'pty',
     state: (owner) => {
       const record = shells.get(owner);
       return record === undefined ? undefined : { session_id: record.id, cwd: record.cwd };

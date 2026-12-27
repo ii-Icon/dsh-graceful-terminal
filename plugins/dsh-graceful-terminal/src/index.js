@@ -8,8 +8,10 @@
  */
 
 import { Config, resolveConfig } from './config.js';
+import { capabilityNotes, probeHost, resolvePersistentMode } from './host-adapter.js';
 import { PageStore } from './pages.js';
 import { createPersistentRegistry } from './persistent.js';
+import { createSnapshotRegistry } from './persistent-snapshot.js';
 import { shellDialectOf } from './runtime.js';
 import { createSessionTool } from './sessions.js';
 import { createOutputTool, createRunTool, createStateTool } from './tools.js';
@@ -73,20 +75,38 @@ export function apply(ctx, rawConfig) {
     ctx.logger?.info('graceful-terminal: systemPrompt service is not loaded; prompt guidance is skipped');
   }
 
-  // Persistent shell (L2): one PTY-backed shell per agent, kept only when the
-  // operator turns it on; every timeout, cancellation, or shell exit resets it.
-  const persistent = config.enablePersistent === true
-    ? createPersistentRegistry(ctx, { config, dialect: shellDialectOf(ctx.get('shell')) })
-    : undefined;
+  // Persistent shell (L2 + V3 M4): a PTY-backed shell when the composition
+  // mounts the terminal service with a matching backend, otherwise a
+  // snapshot-mode registry (cwd and exported variables travel as env entries
+  // on the one-shot executor). `persistentMode: "pty"` requires the terminal
+  // service; `"snapshot"` always uses the snapshot; "auto" picks PTY when
+  // available and degrades to the snapshot otherwise.
+  const dialect = shellDialectOf(ctx.get('shell'));
+  const probe = probeHost(ctx);
+  const persistentMode = resolvePersistentMode(config, probe);
+  let persistent;
+  if (persistentMode === 'pty') {
+    persistent = createPersistentRegistry(ctx, { config, dialect });
+  } else if (persistentMode === 'snapshot') {
+    persistent = createSnapshotRegistry(ctx, { config, dialect });
+  }
   if (persistent !== undefined) {
     ctx.effect(() => () => { void persistent.dispose(); });
   }
+  // Capability notes (V3 M4): every optional host service the plugin could
+  // not find is reported through term_state.notes instead of failing a call.
+  const capabilityNotesList = capabilityNotes(probe, {
+    persistent: persistent !== undefined,
+    persistentMode,
+  });
 
+  // Persistent shell (L2): one shell per agent. The mode is resolved above
+  // from the host probe; the registry carries `mode()` for state rendering.
   // Tools registered on the plugin scope are inherited by every agent.
   const tools = [
-    createRunTool({ ctx, config, pages, persistent }),
+    createRunTool({ ctx, config, pages, persistent, capabilityNotes: capabilityNotesList }),
     createOutputTool({ ctx, config, pages }),
-    createStateTool({ ctx, config, pages, persistent }),
+    createStateTool({ ctx, config, pages, persistent, capabilityNotes: capabilityNotesList }),
   ];
   // `term_session` wraps the optional host terminal service. "auto" provides
   // it whenever the composition mounts that service, even when `terminals`

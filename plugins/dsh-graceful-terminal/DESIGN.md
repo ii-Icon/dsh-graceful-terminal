@@ -315,7 +315,7 @@ GracefulTerminal 插件（Host 半）
 
 ### 4.3 里程碑
 
-**M4 兼容与默认（低风险，先做）**
+**M4 兼容与默认（低风险，先做）——已实现**
 1. D1：默认 `disableHostTools: []`；`standard` 预设仍隐藏 `bash`/`pwsh`；新增 `preset: "compat"`（不隐藏宿主 + 持久 shell 走快照）作为默认起点；README 说明“想收敛入口用 `preset: full`”。
 2. D6：新增 `src/host-adapter.js`，启动时探测 `ctx.terminals`、`tools.restrict`、`tools/change`、`systemPrompt.section`，缺失时降级并在 `term_state.notes` 写说明；补契约测试。
 3. D3：无 `terminals` 时 `persist` 退化为环境快照模式（`mode: "snapshot"`），有 `terminals` 时用 PTY（`mode: "pty"`）；reset 语义两条路径统一（超时/取消/退出即丢弃快照或重置 shell）。

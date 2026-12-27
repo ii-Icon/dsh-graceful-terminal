@@ -411,6 +411,7 @@ export function presentMeta(value, escalationAdvertised = false) {
     ...(value.sandbox !== undefined ? { sandbox_denied: value.sandbox.denied === true } : {}),
     ...(value.job_id !== undefined ? { job_id: value.job_id } : {}),
     ...(value.persistent !== undefined ? { persistent: value.persistent === true } : {}),
+    ...(value.mode !== undefined ? { mode: value.mode } : {}),
     ...(value.reset !== undefined ? { reset: value.reset === true } : {}),
     ...(escalationAdvertised === true ? { escalation_available: true } : {}),
   };
@@ -463,15 +464,20 @@ async function runTerm(ctx, config, pages, args, exec, persistent) {
       throw new ToolArgsError(['$.persist: persistent shell is not enabled; set enablePersistent: true in the dsh-graceful-terminal config']);
     }
     if (exec.agent === undefined) throw new ToolContextUnavailableError('persist requires an owning agent session');
-    const cwd = resolveWorkdir(args.workdir, await ensureSessionCwd(ctx, exec)) ?? undefined;
-    const persistentResult = await persistent.run(exec.agent, args.command ?? '', { timeoutMs, cwd, signal: exec.signal }, exec);
+    const sessionCwd = await ensureSessionCwd(ctx, exec);
+    const cwd = resolveWorkdir(args.workdir, sessionCwd) ?? undefined;
+    const persistentResult = await persistent.run(exec.agent, args.command ?? '', { timeoutMs, cwd, sessionCwd, signal: exec.signal }, exec, approvedPolicy);
     const stdout = persistentResult.stdout.length === 0
       ? emptyChunk()
       : pages.add(persistentResult.stdout, { maxBytes, spillPath: null });
+    const stderrText = typeof persistentResult.stderr === 'string' ? persistentResult.stderr : '';
+    const stderr = stderrText.length === 0
+      ? emptyChunk()
+      : pages.add(stderrText, { maxBytes, spillPath: null });
     return {
       ...persistentResult,
       stdout,
-      stderr: emptyChunk(),
+      stderr,
       ...(approvedPolicy !== undefined ? { sandbox: { mode: approvedPolicy.mode, denied: false } } : {}),
     };
   }
@@ -482,11 +488,20 @@ async function runTerm(ctx, config, pages, args, exec, persistent) {
     ? undefined
     : scriptPrologue(language, shellDialect, executableFor(config, language), args.script ?? '');
   if (language !== 'shell') await assertScriptRuntime(ctx, config, language, sessionCwd);
+  // Snapshot-mode persistent state (V3 M4): when the composition has no PTY
+  // backend, the persistent state travels as extra env entries on the
+  // one-shot executor. Explicit env fields on the call are not a tool
+  // parameter, so nothing to merge; an absent snapshot leaves the request
+  // unchanged.
+  const snapshotEnv = args.persist === true && persistent !== undefined && typeof persistent.envFor === 'function'
+    ? persistent.envFor(exec.agent)
+    : undefined;
   const request = await buildShellRequest(ctx, {
     ...args,
     dialect: shellDialect,
     timeoutMs,
     onTimeout: args.on_timeout ?? 'promote',
+    ...(snapshotEnv !== undefined ? { env: snapshotEnv } : {}),
   }, exec, sessionCwd, prologue, approvedPolicy);
   const escalationAdvertised = escalationAvailable(shell);
   const started = Date.now();
@@ -863,9 +878,10 @@ const STATUS_META_SCHEMA = {
     persistent: {
       type: 'object',
       additionalProperties: false,
-      required: ['enabled', 'session_id', 'cwd'],
+      required: ['enabled', 'mode', 'session_id', 'cwd'],
       properties: {
         enabled: { type: 'boolean' },
+        mode: { oneOf: [{ type: 'string', enum: ['pty', 'snapshot'] }, { type: 'null' }] },
         session_id: { oneOf: [{ type: 'string' }, { type: 'null' }] },
         cwd: { oneOf: [{ type: 'string' }, { type: 'null' }] },
       },
@@ -915,7 +931,7 @@ const STATUS_META_SCHEMA = {
         {
           type: 'object',
           additionalProperties: false,
-          required: ['kind', 'ok', 'exit_code', 'signal', 'timed_out', 'killed', 'duration_ms', 'cwd', 'persistent', 'reset', 'stdout_truncated', 'stderr_truncated'],
+          required: ['kind', 'ok', 'exit_code', 'signal', 'timed_out', 'killed', 'duration_ms', 'cwd', 'persistent', 'mode', 'reset', 'stdout_truncated', 'stderr_truncated'],
           properties: {
             kind: { type: 'string' },
             ok: { type: 'boolean' },
@@ -929,6 +945,7 @@ const STATUS_META_SCHEMA = {
             reset: { type: 'boolean' },
             stdout_truncated: { type: 'boolean' },
             stderr_truncated: { type: 'boolean' },
+            mode: { oneOf: [{ type: 'string', enum: ['pty', 'snapshot'] }, { type: 'null' }] },
           },
         },
       ],
@@ -944,7 +961,7 @@ const STATUS_META_SCHEMA = {
  * @returns {object} registry-ready tool definition.
  */
 export function createStateTool(options) {
-  const { ctx, config, persistent } = options;
+  const { ctx, config, persistent, capabilityNotes: baseCapabilityNotes = [] } = options;
   return {
     name: 'term_state',
     description: 'Show what the session knows about its terminal environment: shell dialect, session cwd, background jobs, terminal sessions, and DSH/session environment variable names (names only, never values).',
@@ -961,9 +978,10 @@ export function createStateTool(options) {
           persistent: {
             type: 'object',
             additionalProperties: false,
-            required: ['enabled', 'shell'],
+            required: ['enabled', 'shell', 'mode'],
             properties: {
               enabled: { type: 'boolean' },
+              mode: { oneOf: [{ type: 'string', enum: ['pty', 'snapshot'] }, { type: 'null' }] },
               shell: {
                 oneOf: [{ type: 'string' },
                 {
@@ -1097,15 +1115,19 @@ export function createStateTool(options) {
         notes.push('terminal sessions require an agent execution context');
       }
       const dsh = collectDshNames(ctx, exec, notes);
+      for (const note of baseCapabilityNotes) {
+        if (!notes.includes(note)) notes.push(note);
+      }
       const session = typeof exec.agent?.session === 'object' && exec.agent.session !== null
         ? ['DSH_SESSION_ID']
         : [];
       const persistentEnabled = config?.enablePersistent === true && persistent !== undefined;
       const persistentShell = persistentEnabled && agent !== undefined ? persistent.state(agent) ?? null : null;
+      const persistentMode = persistentEnabled && typeof persistent.mode === 'function' ? persistent.mode() : null;
       const state = {
         shell: shell?.program?.dialect ?? shell?.sandboxMode ?? null,
         session_cwd: sessionCwd,
-        persistent: { enabled: persistentEnabled, shell: persistentShell },
+        persistent: { enabled: persistentEnabled, mode: persistentMode, shell: persistentShell },
         jobs,
         terminals,
         env: { dsh, session },

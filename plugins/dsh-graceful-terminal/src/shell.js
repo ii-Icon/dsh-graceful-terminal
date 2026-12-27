@@ -50,6 +50,7 @@ export async function buildShellRequest(ctx, request, exec, cwd, prologue, sandb
     timeoutMs: request.timeoutMs,
     onExpiry: request.onTimeout === 'kill' ? 'kill' : 'none',
     dshEnv,
+    ...(request.env !== undefined ? { env: request.env } : {}),
   };
   const policy = sandboxPolicy !== undefined ? sandboxPolicy : resolveSandboxPolicy(ctx, exec);
   if (policy !== undefined) base.sandboxPolicy = policy;
