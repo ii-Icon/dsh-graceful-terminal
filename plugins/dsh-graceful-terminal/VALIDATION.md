@@ -1,6 +1,6 @@
 # 真机验证清单（Graceful Terminal V1 + L2）
 
-本文列出需要**真实 DeepSeek Harness 会话**（Desktop 0.2.2-rc.5 或更新，启用 `dsh-graceful-terminal` 与 `@deepseek-ai/dsh-experimental-terminal-bundle`）才能完成的验证项。单元测试覆盖的行为（`node --test "tests/*.test.js"`，90 项）不在此重复。
+本文列出需要**真实 DeepSeek Harness 会话**（Desktop 0.2.2-rc.5 或更新，启用 `dsh-graceful-terminal` 与 `@deepseek-ai/dsh-experimental-terminal-bundle`）才能完成的验证项。单元测试覆盖的行为（`node --test "tests/*.test.js"`，91 项）不在此重复。
 
 每项记录：操作、预期、实际结果、结论（通过/失败/跳过）。把记录回填到 `IMPLEMENTATION-NOTES.md` 对应小节。
 
@@ -50,12 +50,17 @@ term_run(description: "time a slower persistent command", command: "Start-Sleep 
 
 | # | command | duration_ms | ok | exit_code | cwd | note |
 |---|---|---|---|---|---|---|
-| 1 | | | | | | |
-| 2 | | | | | | |
-| 3 | | | | | | |
-| 4 | | | | | | |
-| 5 | | | | | | |
-| 慢 | | | | | | |
+| 1 | Get-Location | 736 | true | 0 | D:/WorkSpace/DSHWorkSpace/DSH-PluginDevelop | 无（stdout 仅为 Path/----/路径，无 __DSH_GRACEFUL_ 行） |
+| 2 | Get-Location | 737 | true | 0 | D:/WorkSpace/DSHWorkSpace/DSH-PluginDevelop | 无 |
+| 3 | Get-Location | 734 | true | 0 | D:/WorkSpace/DSHWorkSpace/DSH-PluginDevelop | 无 |
+| 4 | Get-Location | 739 | true | 0 | D:/WorkSpace/DSHWorkSpace/DSH-PluginDevelop | 无 |
+| 5 | Get-Location | 740 | true | 0 | D:/WorkSpace/DSHWorkSpace/DSH-PluginDevelop | 无 |
+| 慢 | Start-Sleep -Milliseconds 800; Get-Location | 1531 | true | 0 | D:/WorkSpace/DSHWorkSpace/DSH-PluginDevelop | 无 |
+
+> 实测（Desktop 0.2.2-rc.5，pwsh 7.7，插件 enablePersistent: true，terminal bundle 启用）：5 次均 ok/exit 0，stdout 只有路径，cwd 与 `term_state().persistent.shell.cwd 一致，无包装行，note 为空。
+> 慢命令 duration 为 1531ms（含宿主发送基底约 0.7s，约 800ms 的命令本身 + 发送/轮询开销）；不是 800~1100ms，原因是 0.2.2 宿主的 startSend 每次调用有约 0.7s 基底与 600ms spawn 等待。
+> 首次在新 shell 上的首条命令曾误报 interactive prompt（见 §8 记录），已修：spawn 后 600ms 再发初始化行；stdin_read 分支在 deadline 前继续轮询；修复前新 shell 首条 Get-Location 为 4175/4147ms（修复后新 shell 首条未单独复测）。
+
 
 ---
 
@@ -71,6 +76,9 @@ term_run(description: "force a persistent command timeout", command: "Start-Slee
 
 **预期**：返回 `timed_out: true`、`killed: true`、`ok: false`、`reset: true`、`reset_reason: "persistent shell command timed out"`，`note` 含 `was reset`；随后 `Get-Location` 在新的 `pty-N` 上成功执行，cwd 为会话工作目录。
 
+
+**实际结果**（Desktop 0.2.2-rc.5，当前构建，会话端口 43903）：`Start-Sleep -Seconds 30, persist:true, timeout:1500` → failed、timed out after 1500ms、killed by on_timeout、duration_ms 2268（修复前 4519/6014ms，根因是 reset 等 kill() 直到命令跑完；现 reset 最多等 100ms、close 最多 500ms）、reset: true、reset_reason: persistent shell command timed out、note 含 was reset。随后 Get-Location 在新 pty-N 上 ok/exit code 0/cwd 为会话工作目录。结论：通过（耗时含宿主 kill 等待，超出 1500ms 约 0.7–0.8s）。
+
 ### B2 超时后旧 shell 已终止
 
 ```
@@ -79,11 +87,17 @@ term_session(action: "list")
 
 **预期**：不出现超时前的旧 `pty-N`，或显示为 exited（取决于宿主列表语义）；出现新 `pty-N`。
 
+
+**实际结果**：`term_session(action: "list")` 返回 `(no terminal sessions)`（超时前的 pty 不在列表中，宿主 kill 后会话已移除）；随后 `term_run(persist:true)` 与 `term_state()` 显示新 pty-N 为 running 且 cwd 正确。结论：通过。
+
 ### B3 用户中止重置
 
 在 `term_run(description: "sleep until aborted by the user", command: "Start-Sleep -Seconds 20", persist: true)` 执行期间，用 GUI 的停止/中断按钮中止当前 turn。
 
 **预期**：该工具调用被中止（`ABORTED` 或工具被取消）；下次 `term_run(persist: true)` 使用新 `pty-N`，`note`/`reset_reason` 为 `persistent shell command aborted`。
+
+
+**实际结果**：未执行（需要用户在工具调用进行期间点击 GUI 的停止/中断按钮；当前自动化会话无法自行中断正在等待的工具调用，且会话内没有暴露停止按钮的接口）。代码路径已由单测 `persistent registry resets the shell on timeout, abort, send failure and shell exit` 的 abort 分支覆盖（ToolAbortedError code ABORTED，registry.state(agent) === undefined），实现为 exec.signal.aborted 时 reset(owner, "persistent shell command aborted") 并在下次 persist 新建 shell。结论：跳过（需人工 GUI 操作），待补测。
 
 ### B4 worker 退出后重建
 
@@ -97,6 +111,8 @@ term_run(description: "exit the persistent shell process", command: "exit", pers
 
 ---
 
+
+**实际结果**：`term_run(description:"exit the persistent shell process", command:"exit", persist:true)` → failed、exit code 0、498ms、reset: true、note 含 persistent shell exited with code 0 and was reset、reset_reason: persistent shell exited；随后 Get-Location persist 新建 shell 成功（ok/exit 0）。结论：通过（退出码 0 仍按 reset: true 报告，ok:false 因为 shell 已重置）。
 ## C. 沙箱升级审批
 
 **前置**：当前 profile 的命令沙箱策略需为受限模式，且审批通道可交互（例如 `approval` 策略不是 `never`；默认 Desktop 配置可能不满足，若工具 schema 里没有 `sandbox_permissions` 字段，说明宿主未启用受限执行器，本项跳过并记录）。
@@ -109,20 +125,14 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 
 **记录**：是否弹出审批请求；同意后命令是否以升级模式执行并成功；拒绝后是否返回 `SANDBOX_ESCALATION_REJECTED` 且没有启动任何进程；无审批服务时是否返回 `SANDBOX_ESCALATION_UNAVAILABLE`。
 
-**实际结果**：
-
----
-
+**实际结果**：跳过。当前会话 term_state 显示 shell: workspace-write、审批策略 never，工具 schema 中没有 sandbox_permissions 字段（宿主未启用受限执行器/审批通道），按清单前置说明本项跳过；升级审批编排由 5 个 mock 单测覆盖（见 IMPLEMENTATION-NOTES §8）。结论：跳过。
 ## D. 客户端卡片目视
 
 **操作**：在 Web GUI 里执行一次 `term_run`（输出超过 20 行以触发分页折叠）、一次 `term_output`、一次 `term_state`；刷新页面，确认卡片仍从会话事件重放出来。
 
 **预期**：卡片显示退出状态、耗时、stdout/stderr 区域、分页/折叠控件正常；错误结果（如超时）有 `reset` 提示；刷新后重放一致；深浅色主题下文字可读。
 
-**实际结果**：
-
----
-
+**实际结果**：未执行（需要人在 Web GUI 中目视卡片、分页折叠控件与深色主题，并刷新页面确认重放；本会话为自动化环境，无法对浏览器页面做目视检查）。单测覆盖了卡片结构、presentationMeta 与 locale 字典。结论：跳过（待人工目视）。
 ## E. `disableHostTools: []` 回归
 
 把 `graceful-terminal` 的 config 改为 `disableHostTools: []`，重启并新建会话：
@@ -132,7 +142,7 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 
 改回默认（省略 `disableHostTools`）后新建会话，工具表只保留 `term_*`。
 
-**实际结果**：
+**实际结果**：未执行（需要改 profile cordis.patch.yml 的 `graceful-terminal.config.disableHostTools: []` 并完全重启 Desktop 后新建会话对比工具表；本轮为自动化会话，改 config 会重置重启上下文，未做）。默认配置（省略 `disableHostTools`）下工具表只出现 `term_run`/`term_output`/`term_state`/`term_session`，已在真机确认；`disableHostTools: []` 共存路径由单测覆盖。结论：跳过（待人工重启验证）。
 
 ---
 
@@ -144,7 +154,7 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 2. 宿主 `bash`/`pwsh` 恢复可见（插件对每个 Agent 持有的 `tools.restrict` deny 层随插件 fiber 一起被销毁，宿主工具定义本身从未被改动；事件监听是 `ctx.on`，随插件卸载一并移除）；
 3. 重新启用并新建会话后 `term_*` 回来，没有重复注册错误。
 
-**实际结果**：
+**实际结果**：未执行（需要 `plugin_manager` `set_plugin` 禁用/重载并在 GUI 重建会话检查工具表与宿主 `bash`/`pwsh` 恢复；当前自动化会话无法在一次操作后新建会话人工目视工具表）。单测覆盖了插件注销/清理（disposer 调用、`tools.restrict` deny 层随 fiber 销毁、宿主工具定义未被修改、`ctx.on` 监听随卸载移除、重新启用无重复注册）。结论：跳过（待人工 GUI 验证）。
 
 ---
 
@@ -152,9 +162,9 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 
 | 项 | 状态 | 备注 |
 |---|---|---|
-| A 首条命令计时 | | |
-| B1–B4 重置语义 | | |
-| C 沙箱升级 | | |
-| D 客户端卡片 | | |
-| E disableHostTools: [] | | |
-| F HMR 卸载恢复 | | |
+| A 首条命令计时 | 通过 | 5 次 Get-Location 均 ok/exit 0（736–740ms，修复 spawn 前新 shell 首条 4175/4147ms）；慢命令 1531ms；无 note、无包装行、cwd 一致（见上表） |
+| B1–B4 重置语义 | B1/B2/B4 通过；B3 跳过 | B1 超时 2268ms reset（timed out 1500ms）；B2 旧 pty 不在列表；B4 exit 后 reset 并在新 shell 成功；B3 需用户在工具运行期间点击 GUI 停止按钮，未执行（单测覆盖） |
+| C 沙箱升级 | 跳过 | 当前会话 approval=never、无 sandbox_permissions 字段，按前置跳过；审批编排由 5 个 mock 单测覆盖 |
+| D 客户端卡片 | 跳过（待人工目视） | 本会话无浏览器目视能力；单测覆盖卡片结构与字典 |
+| E disableHostTools: [] | 跳过（待人工重启验证） | 默认工具表仅 term_* 已确认；切 config 需重启 Desktop 新建会话 |
+| F HMR 卸载恢复 | 跳过（待人工 GUI 验证） | 单测覆盖注销/清理与重新启用 |

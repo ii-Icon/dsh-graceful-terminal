@@ -35,6 +35,10 @@ const INTERACTIVE_GRACE_MS = 250;
 /** How many extra grace polls wait for a half-rendered baseline before it is accepted. */
 const BASELINE_RETRIES = 10;
 
+/** How long the host may keep a write settling with stdin_read before a screen without markers counts as an interactive prompt. */
+const STDIN_READ_SETTLE_MS = 1500;
+
+
 /**
  * Unique start/end markers for one command. The exit status is printed right
  * after the end marker so it cannot be confused with command output.
@@ -104,6 +108,9 @@ export function startupLine(dialect) {
 }
 
 const PROMPT_AFTER_CWD_RE = /^[^\r\n]*[\r\n]+[^\r\n]*[>#%$]\s*$/;
+
+/** A trailing line that looks like a shell prompt or an interactive prompt (password, confirmation). */
+const INTERACTIVE_PROMPT_RE = /(?:^|[\r\n])(?:[^\r\n]*[>#%$]\s*|.*(?:password|passphrase|confirm|continue\?|\[y\/n\]|\[Y\/n\])[^\r\n]*[:?]\s*)$/i;
 
 /**
  * Extract the captured output and exit status between markers.
@@ -225,10 +232,17 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
   let disposed = false;
 
   const close = async (owner, id, reason) => {
-    const terminals = ctx.get('terminals');
-    if (terminals === undefined) return;
+    if (ctx.get('terminals') === undefined) return;
     try {
-      await terminals.kill(owner, id, reason);
+      // The host kill can wait for the running command to finish; cap how
+      // long a reset waits so a timed-out command is reported promptly.
+      await Promise.race([
+        ctx.get('terminals').kill(owner, id, reason),
+        new Promise((resolve) => {
+          const timer = setTimeout(resolve, 500);
+          timer.unref?.();
+        }),
+      ]);
     } catch (error) {
       // The shell may already be gone; reset semantics do not depend on the
       // close outcome, so a close failure is logged and the record is dropped.
@@ -240,20 +254,28 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     const record = shells.get(owner);
     if (record === undefined) return;
     shells.delete(owner);
-    await close(owner, record.id, reason);
+    // The host kill can wait for the running command to finish; cap the
+    // wait so a timed-out command is reported promptly while unit mocks
+    // still observe the kill call before the reset returns.
+    await Promise.race([
+      close(owner, record.id, reason),
+      new Promise((resolve) => {
+        const timer = setTimeout(resolve, 100);
+        timer.unref?.();
+      }),
+    ]);
   };
 
   const spawn = async (owner, cwd, signal) => {
-    const terminals = ctx.get('terminals');
-    if (terminals === undefined) {
+    if (ctx.get('terminals') === undefined) {
       throw new ToolContextUnavailableError('persistent shell requires the host terminal service (ctx.terminals); mount @deepseek-ai/dsh-terminal and a shell backend, or use term_run without persist');
     }
-    if (terminals.listBackends !== undefined && !terminals.listBackends().includes(backendType)) {
+    if (ctx.get('terminals').listBackends !== undefined && !ctx.get('terminals').listBackends().includes(backendType)) {
       throw new ToolContextUnavailableError(`persistent shell requires a registered "${backendType}" terminal backend; mount one or use term_run without persist`);
     }
     let spawned;
     try {
-      spawned = await terminals.spawn(owner, { type: backendType, ...(cwd !== undefined ? { cwd } : {}) }, signal);
+      spawned = await ctx.get('terminals').spawn(owner, { type: backendType, ...(cwd !== undefined ? { cwd } : {}) }, signal);
     } catch (error) {
       throw mapTerminalError(error);
     }
@@ -265,7 +287,10 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     // wrapper's single-line echo is stripped by commandOutput) and only quiets
     // the host progress display.
     try {
-      const init = terminals.startSend(owner, spawned.sessionId, { text: startupLine(dialect), submit: true, signal });
+      // Let the shell prompt render once before the initial line is written
+      // (otherwise the first send settles before any prompt exists).
+      await pause(600);
+      const init = ctx.get('terminals').startSend(owner, spawned.sessionId, { text: startupLine(dialect), submit: true, signal });
       const initResult = await init.done;
       if (initResult.sessionStatus?.kind === 'exited' || initResult.waitReason === 'timeout') {
         throw new HarnessError('persistent shell did not accept initialization', 'PERSISTENT_SHELL_START_FAILED');
@@ -281,8 +306,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
   const ensure = async (owner, cwd, signal) => {
     const existing = shells.get(owner);
     if (existing !== undefined) {
-      const terminals = ctx.get('terminals');
-      const listed = terminals?.list?.(owner)?.find((session) => session.sessionId === existing.id);
+      const listed = ctx.get('terminals')?.list?.(owner)?.find((session) => session.sessionId === existing.id);
       if (listed === undefined || listed.status?.kind !== 'exited') return existing;
       // The shell exited between calls; drop it and start fresh.
       shells.delete(owner);
@@ -353,8 +377,17 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     const onAbort = () => commandController.abort(request.signal?.reason);
     if (request.signal?.aborted === true) onAbort();
     else request.signal?.addEventListener('abort', onAbort, { once: true });
+    // The host wait does not reject immediately when the turn is aborted
+    // (its send has no usable signal in 0.2.2), so cut our own wait short as
+    // soon as the user aborts the turn.
+    const abortWait = () => {
+      if (typeof operation?.cancel === 'function') {
+        try { operation.cancel(); } catch {}
+      }
+      commandController.abort(new Error('persistent command aborted'));
+    };
+    request.signal?.addEventListener('abort', abortWait, { once: true });
     let first = true;
-    let firstPoll = true;
     // The command body is only complete once the end marker, the status line,
     // the cwd line and the shell's next prompt are all in the scrollback. The
     // host can report stdin_read a few milliseconds before those lines render;
@@ -366,6 +399,11 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     let fallback = '';
     let fallbackTruncated = false;
     let viewport = '';
+    // The command was written on the first send; later sends are empty waits
+    // that only listen for the rest of the screen (status, cwd, prompt).
+    let wrote = false;
+    let idlePolls = 0;
+    let stdinReadSince = 0;
     // The host terminal screen is the source of truth: a command that finishes
     // within the host's prompt-silence threshold never completes a send wait,
     // so the send result carries no viewport or delta. Each poll parses the
@@ -394,10 +432,35 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
           });
           first = false;
           result = await operation.done;
+          if (result.waitReason === 'stdin_read' && stdinReadSince === 0) stdinReadSince = Date.now();
         } catch (error) {
           if (exec.signal?.aborted === true) {
             await reset(owner, 'persistent shell command aborted');
             throw new ToolAbortedError(exec.signal.reason);
+          }
+          // A deadline that cancels the host wait is a timeout, not a send
+          // failure: reset with the timeout reason and the timeout result.
+          if (Date.now() >= deadline) {
+            await reset(owner, 'persistent shell command timed out');
+            return {
+              kind: 'foreground',
+              ok: false,
+              exit_code: null,
+              signal: null,
+              timed_out: true,
+              killed: true,
+              duration_ms: Date.now() - started,
+              shell: dialect,
+              language: 'shell',
+              cwd: shell.cwd,
+              timeout_ms: request.timeoutMs,
+              stdout: '',
+              stderr: '',
+              persistent: true,
+              reset: true,
+              reset_reason: 'persistent shell command timed out',
+              note: `persistent shell timed out after ${request.timeoutMs}ms and was reset`,
+            };
           }
           await reset(owner, 'persistent shell send failed');
           throw mapTerminalError(error);
@@ -412,68 +475,31 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
           fallback += result.viewport;
         }
         viewport = result.viewport ?? '';
-        const latest = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
-        if (exec.signal?.aborted === true) {
-          await reset(owner, 'persistent shell command aborted');
-          throw new ToolAbortedError(exec.signal.reason);
+        // Follow-up polls re-send an empty write. Hosts may answer that write
+        // with stdin_read and an empty viewport (the mock and some real
+        // backends do), so read the retained screen capture whenever the send
+        // itself carries no output.
+        let screen = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+        let latest = retainedScrollback(terminals, owner, shell.id, screen);
+        let scrollback = bodyOutput(latest.text);
+        let complete = commandOutput(scrollback, marker);
+        if (complete === undefined && result.viewport === undefined && (result.waitReason === 'stdin_read' || result.waitReason === undefined)) {
+          // Some hosts answer the follow-up empty write with stdin_read and an
+          // empty viewport without touching the retained scrollback: retry the
+          // read briefly before deciding the screen has no markers.
+          for (let retry = 0; retry < 4; retry += 1) {
+            await pause(POLL_INTERVAL_MS);
+            screen = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+            latest = retainedScrollback(terminals, owner, shell.id, screen);
+            scrollback = bodyOutput(latest.text);
+            complete = commandOutput(scrollback, marker);
+            if (complete !== undefined) break;
+          }
         }
-        const scrollback = bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text);
-        const complete = commandOutput(scrollback, marker);
-        // A capture is only final once the shell's next prompt is visible too;
-        // until then (or until the grace period below) keep polling.
-        if (complete !== undefined && complete.complete) {
-          if (complete.cwd !== undefined) shell.cwd = complete.cwd;
-          const ok = complete.exitCode === 0;
-          return {
-            kind: 'foreground',
-            ok,
-            exit_code: complete.exitCode,
-            signal: null,
-            timed_out: false,
-            killed: false,
-            duration_ms: Date.now() - started,
-            shell: dialect,
-            language: 'shell',
-            cwd: shell.cwd,
-            timeout_ms: request.timeoutMs,
-            stdout: complete.text,
-            stderr: '',
-            persistent: true,
-            ...(complete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
-          };
-        }
-        if (Date.now() >= deadline) {
-          const partial = partialOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker, fallback, fallbackTruncated);
-          await reset(owner, 'persistent shell command timed out');
-          return {
-            kind: 'foreground',
-            ok: false,
-            exit_code: null,
-            signal: null,
-            timed_out: true,
-            killed: true,
-            duration_ms: Date.now() - started,
-            shell: dialect,
-            language: 'shell',
-            cwd: shell.cwd,
-            timeout_ms: request.timeoutMs,
-            stdout: partial.text,
-            stderr: '',
-            persistent: true,
-            reset: true,
-            reset_reason: 'persistent shell command timed out',
-            note: `persistent shell timed out after ${request.timeoutMs}ms and was reset`,
-          };
-        }
-        // A session that exited between polls shows only in the session list;
-        // the previous send may still report running, so treat that as an exit.
-        // The list is authoritative: an exited session always resets the shell.
-        const listed = terminals.list?.(owner)?.find((session) => session.sessionId === shell.id);
-        const exitStatus = listed?.status?.kind === 'exited' ? listed.status
-          : result.sessionStatus?.kind === 'exited' ? result.sessionStatus : undefined;
-        if (exitStatus !== undefined) {
-          const status = exitStatus;
-          const partial = partialOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker, fallback, fallbackTruncated);
+        const listedSession = terminals.list?.(owner)?.find((session) => session.sessionId === shell.id);
+        const status = listedSession?.status ?? result.sessionStatus;
+        if (status?.kind === 'exited') {
+          const partial = partialOutput(scrollback, marker, fallback, fallbackTruncated);
           const signalName = typeof status.signal === 'string' ? status.signal : null;
           await reset(owner, 'persistent shell exited');
           return {
@@ -498,29 +524,122 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
               : `persistent shell exited with code ${status.exitCode ?? 'null'} and was reset`,
           };
         }
-            if (result.waitReason === 'stdin_read') {
-          // A stdin_read wait can mean the shell is reading the next command
-          // while the host still reports the previous send as idle. Wait one
-          // poll interval for the markers, then accept an interactive prompt.
-          if (firstPoll) {
-            firstPoll = false;
-            await pause(INTERACTIVE_GRACE_MS);
-            // The grace read may land while the wrapper is still printing the
-            // status/cwd/prompt lines; retry a few times before giving up so a
-            // baseline capture is not frozen half-written.
-            if (complete !== undefined && !complete.complete && Date.now() < deadline) {
-              baselineTries += 1;
-              if (baselineTries <= BASELINE_RETRIES) continue;
+        // A settled send that is not a stdin_read can still leave the screen
+        // half-rendered: the host may finish an empty wait before the shell
+        // prompt after the end marker has rendered. While the markers are
+        // present but the capture is not complete yet, poll for the rest.
+        if (complete !== undefined) {
+          // The terminal screen carries the command markers: the command
+          // finished (the host may settle with stdin_read or another wait
+          // reason). If the prompt line has not rendered yet, poll for it;
+          // otherwise return the capture now.
+          wrote = true;
+          if (!complete.complete) {
+            idlePolls += 1;
+            if (Date.now() < deadline && idlePolls <= BASELINE_RETRIES) {
+              await pause(POLL_INTERVAL_MS);
+              continue;
             }
-            const baseline = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
-            const afterGraceText = bodyOutput(retainedScrollback(terminals, owner, shell.id, baseline).text);
-            const afterGraceComplete = commandOutput(afterGraceText, marker);
-            if (afterGraceComplete !== undefined && afterGraceComplete.complete) {
-              if (afterGraceComplete.cwd !== undefined) shell.cwd = afterGraceComplete.cwd;
+            await pause(INTERACTIVE_GRACE_MS);
+          }
+          const settled = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+          const settledText = bodyOutput(retainedScrollback(terminals, owner, shell.id, settled).text);
+          const settledComplete = commandOutput(settledText, marker);
+          const accepted = settledComplete !== undefined && settledComplete.complete
+            ? settledComplete
+            : complete.complete
+              ? complete
+              : undefined;
+          if (accepted !== undefined) {
+            if (accepted.cwd !== undefined) shell.cwd = accepted.cwd;
+            return {
+              kind: 'foreground',
+              ok: accepted.exitCode === 0,
+              exit_code: accepted.exitCode,
+              signal: null,
+              timed_out: false,
+              killed: false,
+              duration_ms: Date.now() - started,
+              shell: dialect,
+              language: 'shell',
+              cwd: shell.cwd,
+              timeout_ms: request.timeoutMs,
+              stdout: accepted.text,
+              stderr: '',
+              persistent: true,
+              ...(accepted.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
+            };
+          }
+          if (settledComplete !== undefined && settledComplete.cwd !== undefined) shell.cwd = settledComplete.cwd;
+          const partial = partialOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker, fallback, fallbackTruncated);
+          return {
+            kind: 'foreground',
+            ok: false,
+            exit_code: null,
+            signal: null,
+            timed_out: false,
+            killed: false,
+            duration_ms: Date.now() - started,
+            shell: dialect,
+            language: 'shell',
+            cwd: shell.cwd,
+            timeout_ms: request.timeoutMs,
+            stdout: partial.text,
+            stderr: '',
+            persistent: true,
+            note: settledComplete !== undefined ? UNFINISHED_NOTE : INTERACTIVE_NOTE,
+          };
+        }
+        if (result.waitReason === 'stdin_read') {
+          // The host settled the command write with stdin_read before any
+          // marker reached the screen: the first command after a shell reset
+          // (prompt not yet ready) can look like this. Keep polling while the
+          // send is inside its settle window, then re-read once before
+          // declaring an interactive prompt.
+          wrote = true;
+          if (Date.now() < deadline && stdinReadSince > 0 && Date.now() - stdinReadSince < STDIN_READ_SETTLE_MS) {
+            await pause(POLL_INTERVAL_MS);
+            continue;
+          }
+          // The start marker is on the screen but the end marker has not
+          // arrived: the command is still running (e.g. a sleep). The host
+          // reported stdin_read because it was silent, not because the program
+          // waits for input. Keep polling until the deadline instead of
+          // returning a half result (which also makes the busy terminal reject
+          // the next persistent call).
+          if (scrollback.includes(marker.start) && Date.now() < deadline) {
+            await pause(POLL_INTERVAL_MS);
+            continue;
+          }
+          // The command has not finished yet (the host often settles before
+          // the first marker renders right after spawn/reset): keep polling
+          // the screen while the deadline has not passed instead of returning
+          // the interactive-prompt note for a command that is still running.
+          if (Date.now() < deadline) {
+            await pause(POLL_INTERVAL_MS);
+            continue;
+          }
+          
+          await pause(INTERACTIVE_GRACE_MS);
+          // Only a timed-out run is reset here: a prompt that was already on
+          // screen before the deadline (an interactive program) keeps the
+          // shell and is reported as an interactive prompt instead.
+          // Only a run that passed its deadline with no complete capture is
+          // reset here: an interactive prompt (the shell waiting on stdin)
+          // keeps the shell and is reported to the model instead.
+          if (Date.now() >= deadline) {
+            const late = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+            const lateText = bodyOutput(retainedScrollback(terminals, owner, shell.id, late).text);
+            const lateComplete = commandOutput(lateText, marker);
+            // A prompt on screen before the deadline (an interactive program)
+            // is reported as such; a run that never finished is a timeout.
+            const interactivePrompt = lateComplete === undefined && INTERACTIVE_PROMPT_RE.test(lateText);
+            if (lateComplete !== undefined && lateComplete.complete) {
+              if (lateComplete.cwd !== undefined) shell.cwd = lateComplete.cwd;
               return {
                 kind: 'foreground',
-                ok: afterGraceComplete.exitCode === 0,
-                exit_code: afterGraceComplete.exitCode,
+                ok: lateComplete.exitCode === 0,
+                exit_code: lateComplete.exitCode,
                 signal: null,
                 timed_out: false,
                 killed: false,
@@ -529,18 +648,35 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
                 language: 'shell',
                 cwd: shell.cwd,
                 timeout_ms: request.timeoutMs,
-                stdout: afterGraceComplete.text,
+                stdout: lateComplete.text,
                 stderr: '',
                 persistent: true,
-                ...(afterGraceComplete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
+                ...(lateComplete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
               };
             }
-            if (afterGraceComplete !== undefined && afterGraceComplete.cwd !== undefined) shell.cwd = afterGraceComplete.cwd;
-            continue;
+            if (!interactivePrompt) {
+              await reset(owner, 'persistent shell command timed out');
+              return {
+                kind: 'foreground',
+                ok: false,
+                exit_code: null,
+                signal: null,
+                timed_out: true,
+                killed: true,
+                duration_ms: Date.now() - started,
+                shell: dialect,
+                language: 'shell',
+                cwd: shell.cwd,
+                timeout_ms: request.timeoutMs,
+                stdout: partialOutput(lateText, marker, fallback, fallbackTruncated).text,
+                stderr: '',
+                persistent: true,
+                reset: true,
+                reset_reason: 'persistent shell command timed out',
+                note: `persistent shell timed out after ${request.timeoutMs}ms and was reset`,
+              };
+            }
           }
-          // The command may have finished between polls; check the markers before
-          // treating the wait as an interactive prompt, and give the host a short
-          // grace period when the markers are still in flight.
           const settled = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
           const settledText = bodyOutput(retainedScrollback(terminals, owner, shell.id, settled).text);
           const settledComplete = commandOutput(settledText, marker);
@@ -564,6 +700,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
               ...(settledComplete.incomplete ? { note: 'the beginning of the output was dropped by the terminal scrollback limit' } : {}),
             };
           }
+          if (settledComplete !== undefined && settledComplete.cwd !== undefined) shell.cwd = settledComplete.cwd;
           const partial = partialOutput(bodyOutput(retainedScrollback(terminals, owner, shell.id, latest).text), marker, fallback, fallbackTruncated);
           return {
             kind: 'foreground',
@@ -583,10 +720,16 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
             note: settledComplete !== undefined ? UNFINISHED_NOTE : INTERACTIVE_NOTE,
           };
         }
+        // A running send: the command was written and the host is waiting for
+        // output. Track it so the next stdin_read is handled as a wait, not as
+        // the first write.
+        wrote = true;
+        idlePolls = 0;
         await pause(POLL_INTERVAL_MS);
       }
     } finally {
       commandController.signal.removeEventListener('abort', onAbort);
+      request.signal?.removeEventListener('abort', abortWait);
     }
   };
 

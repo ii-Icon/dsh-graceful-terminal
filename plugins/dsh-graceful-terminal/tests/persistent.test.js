@@ -419,6 +419,39 @@ test('persistent registry keeps the shell on an interactive prompt and tells the
   assert.notEqual(registry.state(agent), undefined);
 });
 
+test('reports the timeout deadline as a timeout reset even when the host send rejects', async () => {
+  const terminals = makeTerminals([{ scrollback: '' }, { scrollback: '' }, { scrollback: '' }]);
+  const registry = createPersistentRegistry(makeCtx(terminals), { config: resolveConfig({ enablePersistent: true }), dialect: 'bash' });
+  const originalSend = terminals.startSend;
+  let commandSent = false;
+  terminals.startSend = (owner, id, request) => {
+    const operation = originalSend(owner, id, request);
+    if (request.text !== '' && request.text !== startupLine('bash')) {
+      commandSent = true;
+      const controller = new AbortController();
+      const timerSignal = request.signal;
+      timerSignal?.addEventListener('abort', () => controller.abort(), { once: true });
+      return {
+        done: new Promise((_resolve, reject) => {
+          controller.signal.addEventListener('abort', () => reject(new Error('host wait cancelled')), { once: true });
+        }),
+        cancel() { controller.abort(); },
+      };
+    }
+    return operation;
+  };
+  const result = await registry.run(agent, 'sleep 99', { timeoutMs: 40 }, makeExec(agent));
+  assert.equal(commandSent, true);
+  assert.equal(result.timed_out, true);
+  assert.equal(result.killed, true);
+  assert.equal(result.ok, false);
+  assert.equal(result.reset, true);
+  assert.equal(result.reset_reason, 'persistent shell command timed out');
+  assert.match(result.note, /was reset/);
+  assert.equal(registry.state(agent), undefined);
+  assert.ok(terminals.calls.kill.some((call) => call.reason === 'persistent shell command timed out'));
+});
+
 test('persistent registry rejects a missing terminal service and a missing shell backend', async () => {
   const registry = createPersistentRegistry(makeCtx(undefined), { config: resolveConfig({ enablePersistent: true }), dialect: 'bash' });
   await assert.rejects(

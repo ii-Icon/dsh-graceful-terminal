@@ -103,16 +103,16 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | A2 输出靠猜 | 已解决 | `term_run` 返回结构化字段并渲染紧凑首行；`node -e "process.exit(3)"` 显示 `failed exit code 3` |
 | A5 长输出不友好 | 已解决 | 截断结果带 `cursor`/`spill_path`，`term_output` 按游标续读（实测 16/16/18 字节三页），未知游标 `CURSOR_UNKNOWN` |
 | A11 脚本文件爆炸 | 已解决 | `term_run(language: "python" \| "node", script)` 免落盘执行（bash 经 stdin，pwsh 用 here-string），运行不新增 `.py` 文件；指引禁止写一次性 `.py` |
-| C2 工具名冲突 | 已解决 | 默认逐名隐藏宿主 `bash`/`pwsh`，工具表只出现 `term_*`；`disableHostTools: []` 恢复共存（该切换仅单测） |
+| C2 工具名冲突 | 已解决 | 默认逐名隐藏宿主 `bash`/`pwsh`，工具表只出现 `term_*`；`disableHostTools: []` 恢复共存（单测覆盖；真机切换需改 profile 配置并重启 Desktop，未实测） |
 | A3 状态靠记 | 部分解决 | `term_state` 提供方言、session cwd、jobs、terminals 与 `DSH_*` 变量名（只列名）；`env.dsh` 依赖宿主 `shellEnv.list()`，缺失时回退内置 6 个名字 |
 | A7 两套心智模型 | 已解决 | `run_in_background` 返回 `job_id`、读取走宿主 `job_output`；超时 `promote` 在 0.2.2 上同样转成后台 job（不杀进程，返回 `job_id`，完成后有系统通知） |
 | A8 平台方言 | 部分解决 | 方言取宿主执行器并回显，pwsh 退出码与 stdin 差异已修正；不翻译命令文本 |
 | A10 提示词臃肿 | 部分解决 | 精简指引 section（order 1050，6 行 550 字符静态文本）与工具/参数描述；模型是否因此更准确选择工具未在真实会话实测 |
-| B1/B4 界面与重放 | 部分解决 | `presentationMeta` 白名单跟随结构化字段；`client.js` 经 `tool.call.toolview` key 为 `term_run` 渲染终端卡片（前景命令 + 输出、输入输出块、展开/复制/查看调用），宿主 `presentResult` 对前景返回 `terminal` 卡片；Web 端真实渲染待目视验证（单测用假 React 校验结构与 locale 字典） |
+| B1/B4 界面与重放 | 部分解决 | `presentationMeta` 白名单跟随结构化字段；`client.js` 经 `tool.call.toolview` key 为 `term_run` 渲染终端卡片（前景命令 + 输出、输入输出块、展开/复制/查看调用），宿主 `presentResult` 对前景返回 `terminal` 卡片；Web 端真实渲染待人工目视验证（单测用假 React 校验结构与 locale 字典），见 VALIDATION.md D |
 | C1 配置分散 | 部分解决 | 插件 `Config` 集中超时/分页/指引/隐藏工具/解释器路径/会话/持久 shell 开关等偏好；不覆写执行器配置 |
 | A6 交互门槛高 | 部分解决 | `term_session(action)` 单一工具把 6 个 `terminal_*` 收敛为一个入口（参数/结果保持宿主字段，失败映射为带 `code` 的 `HarnessError`）；在宿主 `ctx.terminals` 服务可用时出现（`enableSessions: "auto"`，经 `ctx.inject` 等待服务挂载）；需启用终端服务组合（启用步骤见「启用步骤」节）；与宿主 `terminal_*` 默认共存 |
 | A1 每次新 shell | 部分解决 | L2 持久 shell：`enablePersistent: true` 时 `term_run(persist: true)` 为每个 Agent 保留一个宿主终端后端会话（默认 `shell`，`terminalBackendType` 可配），`cd` 与导出变量跨调用保留；`term_state` 显示 `persistent: { enabled, shell }`；包装命令在结束标记后打印持久 shell 的真实 cwd（`__DSH_GRACEFUL_CWD:` 行，解析时剥离，不进 stdout），结果的 `cwd` 与 `term_state.persistent.shell.cwd` 随之更新（不再等于外层 session cwd）；真机验证 `cd` 跨调用保持（`Set-Location scratch` 后 `Get-Location` 返回 `scratch`），默认关闭，当前 Desktop 默认组合未挂载 `ctx.terminals`（启用步骤见「启用步骤」节）；真机复测 `term_run(persist: true)` 返回 ok/exit code 0，结果 `cwd` 与 `term_state.persistent.shell.cwd` 均为 `...\scratch`，stdout 无包装行，再次 `Get-Location` 仍保持 `...\scratch`（session cwd 不变） |
-| A4 持久工具语义 | 部分解决 | 超时、取消、send 失败、shell 退出都会重置持久 shell，结果标 `reset: true`/`reset_reason`/`note`；命令停在交互提示（`stdin_read`）时保留 shell、返回已打印内容并提示改用 `term_session`；完成判定以终端屏幕上的 END 标记、状态行、`__DSH_GRACEFUL_CWD:` 行与随后的提示符行为准（宿主 `promptSilenceMs` 内完成的命令会以 `stdin_read` 结算且 `viewport` 为空，仍能正确完成；半截屏幕继续轮询，仍未完整则带 `UNFINISHED_NOTE` 返回已打印内容）；已完成首条命令的真机复测（约 0.74s、无包装行、cwd 正确）；重置语义未在真实会话验证 |
+| A4 持久工具语义 | 部分解决 | 超时、取消、send 失败、shell 退出都会重置持久 shell，结果标 `reset: true`/`reset_reason`/`note`；命令停在交互提示（`stdin_read`）时保留 shell、返回已打印内容并提示改用 `term_session`；完成判定以终端屏幕上的 END 标记、状态行、`__DSH_GRACEFUL_CWD:` 行与随后的提示符行为准（宿主 `promptSilenceMs` 内完成的命令会以 `stdin_read` 结算且 `viewport` 为空，仍能正确完成；半截屏幕继续轮询，仍未完整则带 `UNFINISHED_NOTE` 返回已打印内容）；真机验证（Desktop 0.2.2-rc.5，pwsh）：首条命令 736–740ms，修复前新 shell 首条 4175/4147ms（均 ok、无包装行、cwd 一致）；超时重置 timeout 1500 实测 2268ms 返回 reset/timeout 语义；`exit` 后 reset 并新建 shell；用户中止（GUI 停止按钮）由单测覆盖，待人工补测 |
 | B2/B3 | 未动 | 沿用宿主行为 |
 | A9 沙箱拒绝 | 部分解决 | `term_run` 结果带 `sandbox` 事实；组合声明沙箱执行器时 schema 声明 `sandbox_permissions`/`justification` 并在拒绝结果中给出同轮升级提示（与宿主 `bash` 同款文案），升级前强制执行一次 `approval.request`，仅对本次调用生效；未在真实会话中完成一次用户审批实测（当前审批策略为 never），没有沙箱执行器的组合作降级回退 |
 
