@@ -15,6 +15,8 @@ import { randomUUID } from 'node:crypto';
 
 import { HarnessError, ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from './errors.js';
 import { mapTerminalError } from './sessions.js';
+import { persistentScriptCommand } from './scripts.js';
+import { executableFor } from './runtime.js';
 
 const POLL_INTERVAL_MS = 25;
 const SCROLLBACK_PAGE_LINES = 1000;
@@ -846,9 +848,28 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     };
   };
 
+  /**
+   * Run one inline python/node script in the owner's persistent shell
+   * (V4 M7): the script body is embedded in one command line and run in the
+   * current shell, so cwd and exported variables persist across calls; the
+   * exit status is the interpreter's own.
+   * @param {object} owner agent.
+   * @param {{ language: string, script?: string, command?: string }} args validated run arguments.
+   * @param {{ timeoutMs: number, cwd?: string, signal?: AbortSignal }} request run limits.
+   * @param {object} exec tool execution context.
+   * @returns {Promise<object>} canonical persistent result.
+   */
+  const runScript = async (owner, args, request, exec) => {
+    const language = args.language;
+    const command = persistentScriptCommand(language, dialect, executableFor(config, language), args.script ?? '');
+    const result = await runNow(owner, command, request, exec);
+    return { ...result, language };
+  };
+
   return {
     run,
     runBackground,
+    runScript,
     reset,
     mode: () => 'pty',
     state: (owner) => {

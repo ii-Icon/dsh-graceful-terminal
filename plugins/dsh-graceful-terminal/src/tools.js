@@ -482,13 +482,26 @@ async function runTerm(ctx, config, pages, args, exec, persistent) {
       return background;
     }
     if (args.language !== 'shell') {
-      // Script with persist (V3 M5): the snapshot env travels with the script
-      // request and the wrapper reports the resulting cwd/env after it runs.
+      // Script with persist (V3 M5 / V4 M7): the snapshot mode runs the script
+      // with the snapshot env; the PTY mode runs it in the persistent shell so
+      // cwd and exported variables persist across calls.
       if (typeof persistent.runScript !== 'function') {
-        throw new ToolArgsError(['$.persist: persist with a python/node script requires the snapshot persistent mode']);
+        throw new ToolArgsError(['$.persist: persist with a python/node script requires the snapshot or PTY persistent mode']);
       }
       const scriptResult = await persistent.runScript(exec.agent, args, { timeoutMs, cwd, sessionCwd, signal: exec.signal }, exec, approvedPolicy);
-      return scriptResult;
+      const stdout = scriptResult.stdout.length === 0
+        ? emptyChunk()
+        : pages.add(scriptResult.stdout, { maxBytes, spillPath: null });
+      const stderrText = typeof scriptResult.stderr === 'string' ? scriptResult.stderr : '';
+      const stderr = stderrText.length === 0
+        ? emptyChunk()
+        : pages.add(stderrText, { maxBytes, spillPath: null });
+      return {
+        ...scriptResult,
+        stdout,
+        stderr,
+        ...(approvedPolicy !== undefined ? { sandbox: { mode: approvedPolicy.mode, denied: false } } : {}),
+      };
     }
     const persistentResult = await persistent.run(exec.agent, args.command ?? '', { timeoutMs, cwd, sessionCwd, signal: exec.signal }, exec, approvedPolicy);
     const stdout = persistentResult.stdout.length === 0
