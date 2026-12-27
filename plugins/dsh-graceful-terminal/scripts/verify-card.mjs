@@ -175,7 +175,7 @@ const status = {
   schema: 1,
   shell: 'pwsh',
   session_cwd: '/w',
-  persistent: { enabled: true, session_id: 'pty-1', cwd: '/w' },
+  persistent: { enabled: true, mode: 'snapshot', session_id: 'pty-1', cwd: '/w' },
   jobs: [{ job_id: 'term_run-abc', kind: 'term_run', status: 'running', detail: '2s' }],
   terminals: [{ session_id: 'pty-1', name: null, type: 'shell', status: 'running', control: 'agent' }],
   env: { dsh: ['DSH_HOME', 'DSH_SESSION_ID'], session: ['DSH_SESSION_ID'] },
@@ -186,6 +186,7 @@ for (const lang of ['zh', 'en']) {
   const text = summarize(sectionComponent({ status, t }));
   assert.match(text, /Shell/);
   assert.match(text, lang === 'zh' ? /已启用/ : /Enabled/);
+  assert.match(text, lang === 'zh' ? /快照模式/ : /Snapshot mode/);
   assert.match(text, /pty-1/);
   assert.match(text, /term_run-abc/);
   assert.match(text, /DSH_HOME/);

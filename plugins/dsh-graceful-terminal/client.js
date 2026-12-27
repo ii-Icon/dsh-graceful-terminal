@@ -104,6 +104,8 @@ window.__ModuleLoader__.load({
         'panel.persistent': '持久 shell',
         'panel.persistentOn': '已启用',
         'panel.persistentOff': '未启用',
+        'panel.modePty': 'PTY 模式',
+        'panel.modeSnapshot': '快照模式',
         'panel.jobs': '后台任务',
         'panel.terminals': '终端会话',
         'panel.env': 'DSH 变量',
@@ -140,6 +142,8 @@ window.__ModuleLoader__.load({
         'panel.persistent': 'Persistent shell',
         'panel.persistentOn': 'Enabled',
         'panel.persistentOff': 'Disabled',
+        'panel.modePty': 'PTY mode',
+        'panel.modeSnapshot': 'Snapshot mode',
         'panel.jobs': 'Background jobs',
         'panel.terminals': 'Terminal sessions',
         'panel.env': 'DSH variables',
@@ -274,9 +278,11 @@ window.__ModuleLoader__.load({
       const env = status.env !== null && typeof status.env === 'object' ? status.env : {};
       const dsh = Array.isArray(env.dsh) ? env.dsh : [];
       const run = status.run !== null && typeof status.run === 'object' ? status.run : undefined;
+      const modeText = persistent === undefined ? '' : modeLabel(persistent.mode, t);
       const persistentValue = persistent === undefined
         ? t('panel.none')
-        : `${t(persistent.enabled ? 'panel.persistentOn' : 'panel.persistentOff')}${persistent.session_id ? ` · ${persistent.session_id}` : ''}${persistent.cwd ? ` · ${persistent.cwd}` : ''}`;
+        : `${t(persistent.enabled ? 'panel.persistentOn' : 'panel.persistentOff')}${modeText === '' ? '' : ` · ${modeText}`}${persistent.session_id ? ` · ${persistent.session_id}` : ''}${persistent.cwd ? ` · ${persistent.cwd}` : ''}`;
+      const runModeText = run !== undefined && typeof run.mode === 'string' ? modeLabel(run.mode, t) : '';
       return h('div', { className: 'gt-panel' },
         h(StatusRow, { label: t('panel.shell'), value: status.shell ?? t('panel.none') }),
         h(StatusRow, { label: t('panel.cwd'), value: status.session_cwd ?? t('panel.none') }),
@@ -288,8 +294,15 @@ window.__ModuleLoader__.load({
           label: t('panel.lastRun'),
           value: run === undefined
             ? t('panel.none')
-            : [runBadge(run, t), `${run.duration_ms}ms`, run.persistent === true ? 'persistent' : '', run.stdout_truncated === true || run.stderr_truncated === true ? t('run.truncated') : ''].filter((part) => part !== '').join(' · '),
+            : [runBadge(run, t), `${run.duration_ms}ms`, run.persistent === true ? 'persistent' : '', runModeText, run.stdout_truncated === true || run.stderr_truncated === true ? t('run.truncated') : ''].filter((part) => part !== '').join(' · '),
         }));
+    }
+
+    /** Localized label for one persistent mode value. */
+    function modeLabel(mode, t) {
+      if (mode === 'pty') return t('panel.modePty');
+      if (mode === 'snapshot') return t('panel.modeSnapshot');
+      return '';
     }
 
     /** Inline terminal icon so the card does not import Harness Client values. */

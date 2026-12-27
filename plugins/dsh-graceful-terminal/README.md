@@ -106,6 +106,23 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | `term_state` | 返回当前 Agent 的 shell 方言、session cwd、后台 job、终端会话摘要、环境变量名清单（`env.dsh`/`env.session`），以及只读的 `status_meta`（`schema: 1`，供 Web 终端状态面板显示：`shell`/`session_cwd`/`persistent`/`jobs`/`terminals`/`env`/最近一次 `term_run` 的 `run` 徽标） |
 | `term_session` | 持久终端会话的单一入口（`action` 分派）：`open`（`type`/`name`/`cwd`）、`send`（`sessionId`/`text`/`submit`）、`read`（`sessionId`/`offset`/`count`）、`signal`（`sessionId`/`signal`）、`close`（`sessionId`）、`list`；在宿主 `ctx.terminals` 服务可用时出现（`ctx.inject`，服务晚挂载也会补注册） |
 
+## 持久 shell 模式对照（V4 M7）
+
+`enablePersistent: true` 时 `term_run(persist: true)` 由 `persistentMode` 决定实现：`auto`（默认）在组合有 `ctx.terminals` 且后端匹配时用 PTY，否则退化为快照模式；也可显式指定 `pty` 或 `snapshot`。
+
+| 能力 | PTY 模式（`mode: "pty"`） | 快照模式（`mode: "snapshot"`） |
+|---|---|---|
+| 跨调用保留 cwd | 是 | 是 |
+| 跨调用保留导出变量 | 是 | 是（仅相对宿主进程基线变化的条目） |
+| 跨调用保留函数 / alias | 是 | 否（结果 `notes` 提示；需 PTY 模式） |
+| 交互程序（REPL、密码提示） | 是（交互提示时保留 shell，建议改用 `term_session`） | 否（结果提示改用 `term_session`） |
+| `run_in_background` 组合 | 是（`runBackground`：注册后台作业，轮询屏幕结束标记后提交 cwd） | 是（`runBackground`：一次性执行器 + `jobs.start`，完成后从输出提交快照） |
+| `language: "python"\|"node"` 脚本组合 | 否（运行时返回带说明的 `TOOL_ARGS_ERROR`） | 是（`runScript`：脚本 prologue 经报告行包裹） |
+| 超时 / 取消 / 退出重置 | 关闭 PTY 并标 `reset: true` | 丢弃快照并标 `reset: true` |
+| 依赖 | `ctx.terminals` + 匹配后端 | 仅 `ctx.shell` |
+| 首条延迟 | 约 0.7–2.3s（屏幕轮询） | 单次一次性执行器调用（无轮询） |
+| `term_state.persistent.mode` / `status_meta.persistent.mode` / `presentMeta.mode` | `pty` | `snapshot` |
+
 ## 痛点的解决效果（V1 当前实现）
 
 逐条的当前实现行为、验证依据与剩余边界见 [DESIGN.md](DESIGN.md) §3.3 的「痛点解决效果」表；真实会话实测输出见 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8。按 Desktop 0.2.2-rc.5 实测汇总：
