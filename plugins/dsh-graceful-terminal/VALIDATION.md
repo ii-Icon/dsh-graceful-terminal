@@ -189,8 +189,8 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 | 项 | 状态 | 备注 |
 |---|---|---|
 | A 首条命令计时 | 通过 | 5 次 Get-Location 均 ok/exit 0（736–740ms，修复 spawn 前新 shell 首条 4175/4147ms）；慢命令 1531ms；无 note、无包装行、cwd 一致（见上表） |
-| B1–B4 重置语义 | B1/B2/B4 通过；B3 脚本就绪待人工点停止 | B1 超时 2268ms reset（timed out 1500ms）；B2 旧 pty 不在列表；B4 exit 后 reset 并在新 shell 成功；B3 需用户在工具运行期间点击 GUI 停止按钮，未执行（单测覆盖） |
+| B1–B4 重置语义 | B1/B2/B4 通过；B3 跳过（按用户决定不做人工 GUI 验证） | B1 超时 2268ms reset（timed out 1500ms）；B2 旧 pty 不在列表；B4 exit 后 reset 并在新 shell 成功；B3 需用户在工具运行期间点击 GUI 停止按钮，未执行（单测覆盖） |
 | C 沙箱升级 | 跳过 | 当前会话 approval=never、无 sandbox_permissions 字段，按前置跳过；审批编排由 5 个 mock 单测覆盖 |
-| D 客户端卡片 | 部分通过（渲染断言 4/4，GUI 目视待人工） | `node scripts/verify-card.mjs` 4 用例 PASS；GUI 目视/重放按 D 脚本化步骤人工执行 |
+| D 客户端卡片 | 跳过（按用户决定不做人工 GUI 目视） | `node scripts/verify-card.mjs` 渲染断言 4 用例 PASS；GUI 目视/重放未执行 |
 | E disableHostTools: [] | 跳过（待人工重启验证） | 默认工具表仅 term_* 已确认；切 config 需重启 Desktop 新建会话 |
 | F HMR 卸载恢复 | 跳过（待人工 GUI 验证） | 单测覆盖注销/清理与重新启用 |
