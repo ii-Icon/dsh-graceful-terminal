@@ -335,3 +335,39 @@ GracefulTerminal 插件（Host 半）
 - 不追求复刻 `bash-persistent` 的全部语义（函数/后台 job 跨调用在快照路径做不到，在 PTY 路径成本高、收益低）。
 - 不做命令方言翻译、不绕过沙箱、不引入第二套执行器——保持 §2.3 的非目标。
 - 不改 `deepseek-harness/` 源码；需要宿主配合的能力（如 `ctx.terminals` 默认挂载）只能通过 profile 组合配置或向宿主提出，不在插件内绕过。
+
+---
+
+## 5. V4 规划（下一阶段）
+
+> V3 已把与原生终端工具相比的弊端收窄到“快照模式不保留函数/alias、PTY 模式不支持脚本 persist、宿主版本依赖、GUI/真机验证未做”。V4 聚焦三件事：把快照模式做成默认可用且可观测、补齐 PTY/快照两条路径的对称能力、以及为宿主升级提供回归网。
+
+### 5.1 目标与成功标准
+
+| 编号 | 目标 | 可验证标准 |
+|---|---|---|
+| V4-1 | 快照模式可观测 | `term_state.status_meta` 与 `term_run` 结果带 `mode`；`term_state.notes` 明确快照模式限制；客户端卡片与状态面板显示快照/PTY 徽标 |
+| V4-2 | 两条路径能力对称 | `persist: true` 的 `run_in_background` 与脚本在快照、PTY 两种模式都有单测；不支持的组合在参数校验阶段给出可路由错误 |
+| V4-3 | 宿主升级回归网 | `tests/contract.test.js` 扩展为宿主契约测试：`ctx.shell`/`ctx.terminals`/`ctx.jobs`/`tools.restrict` 的最小接口桩，任何探测缺失走降级而非崩溃 |
+| V4-4 | 性能与体积 | 快照路径 `term_run(persist: true)` 的包裹命令不超过 2 次 shell 往返（单测计时断言）；`src/` 单文件不超过 40KB |
+| V4-5 | 用户文档 | README「已知限制」与 VALIDATION 的跳过项都有具体原因与替代验证方式 |
+
+### 5.2 里程碑
+
+**M7 快照模式可观测与对称**
+1. 快照模式的 `term_state.persistent.mode`、`status_meta.persistent.mode`、`presentMeta.mode` 已在 M4/M6 完成；客户端状态面板增加快照/PTY 徽标文案（zh/en 字典）。
+2. 快照模式与 PTY 模式的能力对照表写入 README（脚本、后台、函数/alias、交互、重置语义）。
+3. 补齐 PTY 模式脚本 persist 的降级路径：返回带 `code` 的可路由错误（当前 `TOOL_ARGS_ERROR` 文案），或实现脚本经 PTY 包裹（评估后决定）。
+
+**M8 宿主契约回归网**
+4. 扩展 `tests/contract.test.js`：`probeHost` 对每个可选服务缺失的降级矩阵、`resolvePersistentMode` 的 4 种组合、`capabilityNotes` 每条缺失对应一条 note。
+5. 给 `src/shell.js`/`src/persistent.js`/`src/persistent-snapshot.js` 增加“宿主接口最小桩”测试：只提供必需方法的假服务也能完成一次 run/state/reset。
+
+**M9 文档与发布准备**
+6. README/DESIGN/VALIDATION 同步 V4 状态；`lib/` 重建；提交前跑 `node --test "tests/*.test.js"` 与 `scripts/verify-card.mjs`。
+
+### 5.3 明确不做
+
+- 不在插件内实现第二套 PTY 或进程执行器；只复用宿主 `ctx.shell`/`ctx.terminals`/`ctx.jobs`。
+- 不修改 `deepseek-harness/`；宿主默认组合未挂载 `ctx.terminals` 时只降级，不绕过。
+- 不把快照模式伪装成完整 PTY：函数/alias/交互程序仍要求 PTY 模式，文档明确。
