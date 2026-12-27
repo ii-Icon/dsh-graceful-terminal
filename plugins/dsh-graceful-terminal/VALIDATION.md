@@ -194,3 +194,16 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 | D 客户端卡片 | 跳过（按用户决定不做人工 GUI 目视） | `node scripts/verify-card.mjs` 渲染断言 4 用例 PASS；GUI 目视/重放未执行 |
 | E disableHostTools: [] | 跳过（待人工重启验证） | 默认工具表仅 term_* 已确认；切 config 需重启 Desktop 新建会话 |
 | F HMR 卸载恢复 | 跳过（待人工 GUI 验证） | 单测覆盖注销/清理与重新启用 |
+
+## V4 验证说明（跳过项与替代验证）
+
+按用户决定（m21317「先跳过测试，继续推进」），V4 不补真机 C/E/F、GUI 目视与性能基线；以下记录每项的跳过原因与现有替代验证：
+
+| 项 | 跳过原因 | 替代验证（单测/脚本） |
+|---|---|---|
+| B3 GUI 停止按钮 | 需人工在 GUI 会话中点击停止按钮 | `tests/persistent.test.js` 的 abort/reset 用例；`scripts/verify-b3.mjs` 可带 `DSH_WEB_TOKEN` 运行 |
+| C 沙箱升级真机 | 当前会话 approval=never、无 `sandbox_permissions` 字段 | 审批编排 5 个 mock 单测（批准/拒绝/取消/不可用/非更宽模式/同模式免审批/缺 justification） |
+| D GUI 卡片目视 | 需人工目视与重放 | `node scripts/verify-card.mjs` 7 项 PASS（卡片 4 用例 + 状态面板 zh/en/空态 + activity 注册） |
+| E `disableHostTools: []` 重启回归 | 切 config 需重启 Desktop 新建会话 | `tests/config.test.js`、`tests/plugin.test.js`（默认 `[]`、`standard`/`full` 隐藏、apply 隐藏与放行） |
+| F HMR 卸载恢复 | 需 `plugin_manager` 禁用/重载后人工目视 | `tests/plugin.test.js` 注销/清理与重新启用无重复注册 |
+| V3-8 性能基线 | 跳过真机计时 | `tests/snapshot.test.js` 断言快照路径每次 persist 恰好 1 次 `shell.execute`（V4-4）；PTY 首条数据沿用既有 736–740ms |

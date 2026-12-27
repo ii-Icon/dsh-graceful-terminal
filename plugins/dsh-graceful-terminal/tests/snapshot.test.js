@@ -150,9 +150,12 @@ test('snapshot registry keeps cwd and exported env across runs and resets on fai
   assert.equal(first.persistent, true);
   assert.equal(first.cwd, '/work/sub');
   assert.equal(first.stdout, 'moved');
+  // V4-4: the snapshot fast path is one shell round trip per persist call.
+  assert.equal(shell.calls.filter((call) => call.kind === 'execute').length, 1);
   assert.deepEqual(registry.state(owner), { session_id: 'snapshot', cwd: '/work/sub' });
 
   const second = await registry.run(owner, 'pwd', { timeoutMs: 1000, cwd: '/work', sessionCwd: '/work' }, exec);
+  assert.equal(shell.calls.filter((call) => call.kind === 'execute').length, 2);
   const secondSpec = shell.calls.filter((call) => call.kind === 'execute')[1].spec;
   assert.equal(secondSpec.workdir, '/work/sub');
   assert.deepEqual(secondSpec.env, { FOO: 'bar', NEW: '1', [SNAPSHOT_NONCE_ENV]: secondSpec.env[SNAPSHOT_NONCE_ENV] });
