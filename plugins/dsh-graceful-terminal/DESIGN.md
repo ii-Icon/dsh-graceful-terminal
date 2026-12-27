@@ -354,16 +354,16 @@ GracefulTerminal 插件（Host 半）
 
 ### 5.2 里程碑
 
-**M7 快照模式可观测与对称**
+**M7 快照模式可观测与对称——已实现**
 1. 快照模式的 `term_state.persistent.mode`、`status_meta.persistent.mode`、`presentMeta.mode` 已在 M4/M6 完成；客户端状态面板增加快照/PTY 徽标文案（zh/en 字典）。
 2. 快照模式与 PTY 模式的能力对照表写入 README（脚本、后台、函数/alias、交互、重置语义）。
 3. 补齐 PTY 模式脚本 persist 的降级路径：返回带 `code` 的可路由错误（当前 `TOOL_ARGS_ERROR` 文案），或实现脚本经 PTY 包裹（评估后决定）。
 
-**M8 宿主契约回归网**
+**M8 宿主契约回归网——已实现**
 4. 扩展 `tests/contract.test.js`：`probeHost` 对每个可选服务缺失的降级矩阵、`resolvePersistentMode` 的 4 种组合、`capabilityNotes` 每条缺失对应一条 note。
 5. 给 `src/shell.js`/`src/persistent.js`/`src/persistent-snapshot.js` 增加“宿主接口最小桩”测试：只提供必需方法的假服务也能完成一次 run/state/reset。
 
-**M9 文档与发布准备**
+**M9 文档与发布准备——进行中**
 6. README/DESIGN/VALIDATION 同步 V4 状态；`lib/` 重建；提交前跑 `node --test "tests/*.test.js"` 与 `scripts/verify-card.mjs`。
 
 ### 5.3 明确不做
