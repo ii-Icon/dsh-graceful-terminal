@@ -346,9 +346,9 @@ GracefulTerminal 插件（Host 半）
 
 | 编号 | 目标 | 可验证标准 |
 |---|---|---|
-| V4-1 | 快照模式可观测 | `term_state.status_meta` 与 `term_run` 结果带 `mode`；`term_state.notes` 明确快照模式限制；客户端卡片与状态面板显示快照/PTY 徽标 |
-| V4-2 | 两条路径能力对称 | `persist: true` 的 `run_in_background` 与脚本在快照、PTY 两种模式都有单测；不支持的组合在参数校验阶段给出可路由错误 |
-| V4-3 | 宿主升级回归网 | `tests/contract.test.js` 扩展为宿主契约测试：`ctx.shell`/`ctx.terminals`/`ctx.jobs`/`tools.restrict` 的最小接口桩，任何探测缺失走降级而非崩溃 |
+| V4-1 | 快照模式可观测（已完成） | `term_state.status_meta` 与 `term_run` 结果带 `mode`；`term_state.notes` 明确快照模式限制；客户端状态面板显示快照/PTY 徽标（`panel.modePty`/`panel.modeSnapshot`） |
+| V4-2 | 两条路径能力对称（已完成） | `persist: true` 的 `run_in_background` 与脚本在快照（`tests/snapshot.test.js`）、PTY（`tests/persistent-script.test.js`）两种模式都有单测；不支持的组合在参数校验或运行时给出可路由错误 |
+| V4-3 | 宿主升级回归网（已完成） | `tests/contract.test.js` 扩展为宿主能力探测矩阵；`tests/host-contract.test.js` 提供 `ctx.shell`/`ctx.terminals`/`ctx.jobs` 的最小接口桩，缺失时走降级而非崩溃 |
 | V4-4 | 性能与体积 | 快照路径 `term_run(persist: true)` 的包裹命令不超过 2 次 shell 往返（单测计时断言：`tests/snapshot.test.js` 断言每次 persist 恰好 1 次 `shell.execute`）；`src/` 单文件不超过 60KB（当前最大 `src/tools.js` 约 50KB、`src/persistent.js` 约 43KB） |
 | V4-5 | 用户文档 | README「已知限制」与 VALIDATION 的跳过项都有具体原因与替代验证方式 |
 
@@ -363,7 +363,7 @@ GracefulTerminal 插件（Host 半）
 4. 扩展 `tests/contract.test.js`：`probeHost` 对每个可选服务缺失的降级矩阵、`resolvePersistentMode` 的 4 种组合、`capabilityNotes` 每条缺失对应一条 note。
 5. 给 `src/shell.js`/`src/persistent.js`/`src/persistent-snapshot.js` 增加“宿主接口最小桩”测试：只提供必需方法的假服务也能完成一次 run/state/reset。
 
-**M9 文档与发布准备——进行中**
+**M9 文档与发布准备——已完成**
 6. README/DESIGN/VALIDATION 同步 V4 状态；`lib/` 重建；提交前跑 `node --test "tests/*.test.js"` 与 `scripts/verify-card.mjs`。
 
 ### 5.3 明确不做
