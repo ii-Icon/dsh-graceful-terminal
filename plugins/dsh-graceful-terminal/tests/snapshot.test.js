@@ -218,3 +218,49 @@ test('term_state reports the snapshot mode and capability notes', async () => {
   assert.equal(state.status_meta.persistent.mode, 'snapshot');
   assert.ok(state.notes.includes('systemPrompt service is not loaded; prompt guidance is skipped'));
 });
+
+test('snapshot registry supports background persist and script persist', async () => {
+  const jobs = new Map();
+  let counter = 0;
+  const jobsService = {
+    start(spec) {
+      counter += 1;
+      const id = `term_run-${counter}`;
+      const record = { id, spec, view: { id, kind: spec.kind, label: spec.label, status: 'running' }, hooks: null };
+      record.hooks = spec.run({ id, updateProgress() {}, append() {} });
+      jobs.set(id, record);
+      return id;
+    },
+    list: () => [...jobs.values()].map((job) => job.view),
+    get: (id) => jobs.get(id)?.view,
+    read: (id) => ({ chunks: [], lossy: false, job: jobs.get(id).view }),
+    kill: () => 'requested',
+    wait: async (id) => jobs.get(id).view,
+    detach() {},
+    remove(id) { jobs.delete(id); },
+  };
+  const shell = makeShell((spec) => {
+    if (spec.command.includes('Invoke-Expression') || spec.command.includes('python')) {
+      return { exitCode: 0, stdout: `py ok\n__DSH_GRACEFUL_SNAPSHOT_${spec.env[SNAPSHOT_NONCE_ENV]}|/work|PYVAR=1|0\n` };
+    }
+    return { exitCode: 0, stdout: `bg ok\n__DSH_GRACEFUL_SNAPSHOT_${spec.env[SNAPSHOT_NONCE_ENV]}|/work/bg|BGVAR=2|0\n` };
+  });
+  const ctx = makeCtx({ shell, jobs: jobsService });
+  const registry = createSnapshotRegistry(ctx, { config: resolveConfig({}), dialect: 'bash' });
+  const owner = { id: 'agent-4' };
+  const exec = { signal: new AbortController().signal };
+  const background = await registry.runBackground(owner, 'echo bg', { timeoutMs: 1000, cwd: '/work', sessionCwd: '/work' }, exec);
+  assert.equal(background.kind, 'background');
+  assert.equal(background.persistent, true);
+  assert.equal(background.mode, 'snapshot');
+  assert.match(background.job_id, /^term_run-/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(registry.state(owner), { session_id: 'snapshot', cwd: '/work/bg' });
+
+  const script = await registry.runScript(owner, { language: 'python', script: 'print("py ok")' }, { timeoutMs: 1000, cwd: '/work', sessionCwd: '/work' }, exec);
+  assert.equal(script.ok, true);
+  assert.equal(script.language, 'python');
+  assert.equal(script.mode, 'snapshot');
+  assert.equal(script.stdout, 'py ok');
+  assert.deepEqual(JSON.parse(registry.envFor(owner)[SNAPSHOT_ENV]), { cwd: '/work', env: { PYVAR: '1' } });
+});

@@ -320,10 +320,10 @@ GracefulTerminal 插件（Host 半）
 2. D6：新增 `src/host-adapter.js`，启动时探测 `ctx.terminals`、`tools.restrict`、`tools/change`、`systemPrompt.section`，缺失时降级并在 `term_state.notes` 写说明；补契约测试。
 3. D3：无 `terminals` 时 `persist` 退化为环境快照模式（`mode: "snapshot"`），有 `terminals` 时用 PTY（`mode: "pty"`）；reset 语义两条路径统一（超时/取消/退出即丢弃快照或重置 shell）。
 
-**M5 持久 shell 性能与能力**
-4. D2：快照快速路径——`persist: true` 先判断命令是否无状态变更（不含 `cd`/`set-location`/`export`/`$env:`/`set`/`source`/`. ` 前缀/函数或 alias 定义/未闭合结构），走 `ctx.shell` 并以 `ShellExecRequest.env` 携带快照；否则走 PTY。
-5. D4：PTY 路径支持 `persist: true` + `run_in_background: true`；函数/alias 保留写入测试；快照路径对这类命令返回 `notes` 说明。
-6. D5：`persist: true` 与 `language: "python"|"node"` 的脚本组合（env 快照传递）；`stdin` 保持互斥。
+**M5 持久 shell 性能与能力——已实现（快照路径）**
+4. D2：快照快速路径——`persist: true` 先判断命令是否无状态变更（不含 `cd`/`set-location`/`export`/`$env:`/`set`/`source`/`. ` 前缀/函数或 alias 定义/未闭合结构），走 `ctx.shell` 并以 `ShellExecRequest.env` 携带快照；否则走 PTY。实现：`src/persistent-plan.js` 的 `changesPersistentState`/`planPersistentCommand` 分类；快照模式（`mode: "snapshot"`）下所有 `persist` 命令都走一次性执行器 + 快照 env（状态由包裹命令的报告行提交），PTY 模式（`mode: "pty"`）保留原有 PTY 路径；分类用于决定快照模式下是否附 `notes` 提示函数/alias 定义无法跨调用保留。
+5. D4：PTY 路径支持 `persist: true` + `run_in_background: true`；函数/alias 保留写入测试；快照路径对这类命令返回 `notes` 说明。实现：快照模式 `runBackground`（一次性执行器 + `jobs.start`，完成后从任务输出提交快照）；PTY 模式仍不支持 background（`run_in_background` 参数在无 jobs 注册时不下发，运行时若持久 registry 无 `runBackground` 返回 `TOOL_ARGS_ERROR` 提示需 PTY 后端）。
+6. D5：`persist: true` 与 `language: "python"|"node"` 的脚本组合（env 快照传递）；`stdin` 保持互斥。实现：快照模式 `runScript`（脚本 prologue 包裹进报告命令，脚本输出 + 状态行解析后提交快照）；PTY 模式不支持脚本 persist。
 
 **M6 稳健性与验证**
 7. D7：`presentationMeta`/`status_meta` 版本化 schema 常量 + 契约测试；`client.js` 按版本读取。

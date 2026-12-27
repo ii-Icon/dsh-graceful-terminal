@@ -503,8 +503,11 @@ test('persistent shell config, run arguments and schema stay opt-in', () => {
   assert.match(validated.issues[0].message, /enablePersistent must be a boolean/);
   assert.equal(validateRunArgs({ description: DESCRIPTION, command: 'pwd', persist: true }).args.persist, true);
   assert.deepEqual(violationsOf({ description: DESCRIPTION, command: 'pwd', persist: true }), []);
-  assert.ok(violationsOf({ description: DESCRIPTION, command: 'pwd', persist: true, run_in_background: true }).includes('$.persist: not allowed with run_in_background'));
-  assert.ok(violationsOf({ description: DESCRIPTION, command: 'pwd', persist: true, language: 'python' }).includes('$.persist: only allowed when language is shell'));
+  // V3 M5: persist + run_in_background and persist + script are allowed by
+  // argument validation; the runtime rejects background persist on snapshot.
+  assert.deepEqual(violationsOf({ description: DESCRIPTION, command: 'pwd', persist: true, run_in_background: true }), []);
+  assert.ok(violationsOf({ description: DESCRIPTION, command: 'pwd', persist: true, language: 'python' }).includes('$.script: required when persist is true and language is not shell'));
+  assert.deepEqual(violationsOf({ description: DESCRIPTION, script: 'print(1)', persist: true, language: 'python' }), []);
   assert.ok(violationsOf({ description: DESCRIPTION, command: 'pwd', persist: true, stdin: 'x' }).includes('$.stdin: not allowed when persist is true'));
   assert.equal('persist' in runParameters(false, false).properties, false);
   assert.equal('persist' in runParameters(false, true).properties, true);

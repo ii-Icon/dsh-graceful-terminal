@@ -69,9 +69,11 @@ export function validateRunArgs(args, escalationTargets = []) {
     violations.push('$.persist: expected a boolean');
   }
   if (record.persist === true) {
-    if (record.run_in_background === true) violations.push('$.persist: not allowed with run_in_background');
-    if (language !== 'shell') violations.push('$.persist: only allowed when language is shell');
+    // V3 M5: persist with run_in_background and persist with python/node
+    // scripts are allowed; the runtime rejects a background persist when the
+    // composition runs the snapshot persistent mode.
     if (record.stdin !== undefined) violations.push('$.stdin: not allowed when persist is true');
+    if (language !== 'shell' && record.script === undefined) violations.push('$.script: required when persist is true and language is not shell');
   }
   if (record.sandbox_permissions === undefined) {
     if (record.justification !== undefined) {
@@ -343,11 +345,14 @@ const ESCALATION_PARAMETERS = {
  * is advertised only when a confining executor is mounted, the same rule
  * `dsh-tool-bash` applies.
  * @param {boolean} escalation whether escalation fields are available.
+ * @param {boolean} [persistent] whether the persistent shell is enabled.
+ * @param {boolean} [allowBackground] whether the background job registry is composed.
  * @returns {object} raw JSON Schema for the tool parameters.
  */
-export function runParameters(escalation, persistent = false) {
+export function runParameters(escalation, persistent = false, allowBackground = true) {
   const properties = { ...RUN_PARAMETERS.properties };
   if (persistent !== true) delete properties.persist;
+  if (allowBackground !== true) delete properties.run_in_background;
   if (escalation === true) Object.assign(properties, ESCALATION_PARAMETERS);
   return { ...RUN_PARAMETERS, properties };
 }
@@ -362,11 +367,12 @@ export function createRunTool(options) {
   const shell = ctx.get('shell');
   const escalation = escalationAvailable(shell) ? [...ESCALATION_TARGETS] : [];
   const persistAvailable = persistent !== undefined;
+  const allowBackground = ctx.get('jobs') !== undefined;
   return {
     name: 'term_run',
     description:
       'Run a shell command or an inline python/node script. Returns structured ok, exit code, signal, timeout/kill flags, duration, cwd, paged stdout/stderr chunks, and sandbox denial facts.',
-    parameters: runParameters(escalation.length > 0, persistAvailable),
+    parameters: runParameters(escalation.length > 0, persistAvailable, allowBackground),
     output: {
       schema: RUN_RESULT_SCHEMA,
       render: (_args, value) => [{ type: 'text', text: renderRunResult(value, { escalationAdvertised: escalation.length > 0 }) }],
@@ -464,8 +470,24 @@ async function runTerm(ctx, config, pages, args, exec, persistent) {
       throw new ToolArgsError(['$.persist: persistent shell is not enabled; set enablePersistent: true in the dsh-graceful-terminal config']);
     }
     if (exec.agent === undefined) throw new ToolContextUnavailableError('persist requires an owning agent session');
+    if (args.run_in_background === true && typeof persistent.runBackground !== 'function') {
+      throw new ToolArgsError(['$.persist: persist with run_in_background requires the PTY terminal backend; this composition runs the snapshot persistent mode, which has no background jobs']);
+    }
     const sessionCwd = await ensureSessionCwd(ctx, exec);
     const cwd = resolveWorkdir(args.workdir, sessionCwd) ?? undefined;
+    if (args.run_in_background === true) {
+      const background = await persistent.runBackground(exec.agent, args.command ?? '', { timeoutMs, cwd, sessionCwd, signal: exec.signal }, exec, approvedPolicy);
+      return background;
+    }
+    if (args.language !== 'shell') {
+      // Script with persist (V3 M5): the snapshot env travels with the script
+      // request and the wrapper reports the resulting cwd/env after it runs.
+      if (typeof persistent.runScript !== 'function') {
+        throw new ToolArgsError(['$.persist: persist with a python/node script requires the snapshot persistent mode']);
+      }
+      const scriptResult = await persistent.runScript(exec.agent, args, { timeoutMs, cwd, sessionCwd, signal: exec.signal }, exec, approvedPolicy);
+      return scriptResult;
+    }
     const persistentResult = await persistent.run(exec.agent, args.command ?? '', { timeoutMs, cwd, sessionCwd, signal: exec.signal }, exec, approvedPolicy);
     const stdout = persistentResult.stdout.length === 0
       ? emptyChunk()
@@ -493,7 +515,7 @@ async function runTerm(ctx, config, pages, args, exec, persistent) {
   // one-shot executor. Explicit env fields on the call are not a tool
   // parameter, so nothing to merge; an absent snapshot leaves the request
   // unchanged.
-  const snapshotEnv = args.persist === true && persistent !== undefined && typeof persistent.envFor === 'function'
+  const snapshotEnv = args.persist === true && persistent !== undefined && args.language === 'shell' && typeof persistent.envFor === 'function'
     ? persistent.envFor(exec.agent)
     : undefined;
   const request = await buildShellRequest(ctx, {
