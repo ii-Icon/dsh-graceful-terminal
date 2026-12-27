@@ -7,6 +7,7 @@
  */
 
 import { CursorUnknownError, HarnessError, SandboxEscalationError, ScriptRuntimeUnavailableError, ToolAbortedError, ToolArgsError, ToolContextUnavailableError } from './errors.js';
+import { PRESENTATION_META_VERSION, STATUS_META_VERSION } from './contract.js';
 import { jobDeltaText, startAttachedJob } from './jobs.js';
 import { PageStore } from './pages.js';
 import { presentRunCall, presentRunResult, renderOutputPage, renderRunResult, renderState, runHeadline, terminalStatusMeta } from './render.js';
@@ -399,6 +400,7 @@ export function createRunTool(options) {
  */
 export function presentMeta(value, escalationAdvertised = false) {
   return {
+    schema: PRESENTATION_META_VERSION,
     kind: value.kind,
     ok: value.ok,
     exit_code: value.exit_code,
@@ -894,7 +896,7 @@ const STATUS_META_SCHEMA = {
   additionalProperties: false,
   required: ['schema', 'shell', 'session_cwd', 'persistent', 'jobs', 'terminals', 'env', 'run'],
   properties: {
-    schema: { type: 'integer', const: 1 },
+    schema: { type: 'integer', const: STATUS_META_VERSION },
     shell: { oneOf: [{ type: 'string' }, { type: 'null' }] },
     session_cwd: { oneOf: [{ type: 'string' }, { type: 'null' }] },
     persistent: {

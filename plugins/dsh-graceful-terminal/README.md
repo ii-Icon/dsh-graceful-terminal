@@ -33,10 +33,10 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - `term_run`：沿用宿主 `ctx.shell` 的一次性执行，但返回**结构化结果**（退出码/信号/超时/耗时/cwd/截断游标/沙箱拒绝/后台 job id）；并支持 `language: "python" | "node"` + `script` 直接执行多行脚本（bash 经 stdin，pwsh 嵌入单引号 here-string 后管道给解释器，均不落盘），不必先写 `.py` 文件。
 - `term_output`：按游标读取被截断输出的下一页，不必打开 spill 文件。
 - `term_state`：按 Agent 隔离的终端状态摘要（方言、cwd、活跃 job 与终端会话、已注入 `DSH_*` 变量名与最近一次快照的变量名，只列名不列值）。
-- 默认隐藏宿主一次性 `bash`/`pwsh`（`disableHostTools` 可配置，默认 `["bash", "pwsh"]`），模型只看到 `term_*` 一套入口；持久工具、`job_*`、`terminal_*` 不受影响。
+- 宿主工具共存（V3 M4 起）：默认不隐藏宿主一次性 `bash`/`pwsh`（`disableHostTools` 默认 `[]`），模型可以同时使用原生工具与 `term_*`；想只保留 `term_*` 一套入口时用 `preset: standard` 或 `preset: full`（两者都隐藏 `bash`/`pwsh`）。
 - 指引 section：告诉模型何时用 `term_run`/`term_output`/`term_state`，如何解读非零退出与沙箱拒绝，并明确"数据处理/解析/计算用 `term_run(language: "python", script)`，不要写一次性 `.py` 文件"。
 - `term_session`：单一工具按 `action`（`open`/`send`/`read`/`signal`/`close`/`list`）封装宿主 `ctx.terminals` 的 6 个 `terminal_*` 能力（参数原样转发、结果保持宿主字段、失败映射为带 `code` 的 `HarnessError`）；通过 `ctx.inject(['terminals'], …)` 在终端服务可用时注册（服务晚于插件加载挂载也会补注册，服务卸载时自动移除；`enableSessions`：`auto` 默认 / `always` 要求挂载否则加载失败 / `never` 关闭），与宿主 `terminal_*` 默认共存，指引优先推荐 `term_session`。
-- 持久 shell（`enablePersistent: true`，默认开启）：`term_run(persist: true)` 为每个 Agent 保留一个持久 shell（宿主 `ctx.terminals` 的后端，默认 `shell`，可用 `terminalBackendType` 配置），`cd` 与导出变量跨调用保留；任何超时、取消、send 失败或 shell 退出都会重置 shell 并在结果中标注 `reset: true` 与 `reset_reason`；命令停在交互提示时保留 shell、返回已打印内容并提示改用 `term_session`；`term_state` 显示 `persistent: { enabled, shell }` 与只读的 `status_meta`。没有 `ctx.terminals` 的组合作不会在加载时报错，`persist: true` 调用会给出带 `code` 的错误并提示挂载终端服务。
+- 持久 shell（`enablePersistent: true`，默认开启）：`term_run(persist: true)` 为每个 Agent 保留一个持久 shell。组合有 `ctx.terminals` 且后端匹配（`persistentMode: "auto"`）时用 PTY（`mode: "pty"`），否则退化为快照模式（`mode: "snapshot"`）：快照模式把 cwd 与导出变量作为环境变量附在一次性执行器上，跨调用保留（无交互能力，函数/alias 不保留）；任何超时、取消、send 失败或 shell 退出都会重置 shell 并在结果中标注 `reset: true` 与 `reset_reason`；命令停在交互提示时保留 shell、返回已打印内容并提示改用 `term_session`；`term_state` 显示 `persistent: { enabled, mode, shell }` 与只读的 `status_meta`。
 
 ## 启用步骤（持久 shell / term_session 所需的终端服务）
 
@@ -50,10 +50,12 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
    - 关闭：从 `dsh.profile.bundles` 移除该项并重启；不影响已安装的插件包。
    - 需要自定义时，后续层（profile `cordis.patch.yml` 或 `--patch` overlay）可按 id 覆盖 `optional-terminal-registry`/`optional-terminal-panel`/`optional-tool-terminal` 的 `config`（**整体替换，不深合并**；必须重述全部字段）。
 
-2. **配置预设（可选）**：`preset` 是配置的一行起点，显式写出的字段会覆盖预设值（预设名：`conservative` / `standard` / `full`）。
+2. **配置预设（可选）**：`preset` 是配置的一行起点，显式写出的字段会覆盖预设值（预设名：`compat` / `conservative` / `standard` / `full`）。
+   - `compat`：不隐藏宿主 `bash`/`pwsh`、`enablePersistent: true`、`persistentMode: "auto"`（默认，等同不写 `preset`；与原生终端工具共存优先）。
    - `conservative`：`enablePersistent: false`、`enableSessions: "auto"`（只保留一次性工具与会话工具）。
-   - `standard`：`enablePersistent: true`、`enableSessions: "auto"`（默认，等同不写 `preset`）。
-   - `full`：`enablePersistent: true`、`enableSessions: "always"`、`disableHostTools: ["bash", "pwsh"]`（要求终端服务必须挂载）。
+   - `standard`：`enablePersistent: true`、`enableSessions: "auto"`、隐藏 `bash`/`pwsh`（只保留 `term_*` 一套入口）。
+   - `full`：`enablePersistent: true`、`enableSessions: "always"`、`disableHostTools: ["bash", "pwsh"]`、`persistentMode: "pty"`（要求终端服务必须挂载）。
+   - `persistentMode`：`auto`（默认，有 `ctx.terminals` 且后端匹配时用 PTY，否则用快照模式）、`pty`、`snapshot`（无终端服务时也能跨调用保留 cwd 与导出变量，无交互能力）。
    ```yaml
    - id: graceful-terminal
      name: dsh-graceful-terminal

@@ -326,7 +326,7 @@ GracefulTerminal 插件（Host 半）
 6. D5：`persist: true` 与 `language: "python"|"node"` 的脚本组合（env 快照传递）；`stdin` 保持互斥。实现：快照模式 `runScript`（脚本 prologue 包裹进报告命令，脚本输出 + 状态行解析后提交快照）；PTY 模式不支持脚本 persist。
 
 **M6 稳健性与验证**
-7. D7：`presentationMeta`/`status_meta` 版本化 schema 常量 + 契约测试；`client.js` 按版本读取。
+7. D7：`presentationMeta`/`status_meta` 版本化 schema 常量 + 契约测试；`client.js` 按版本读取。实现：`src/contract.js` 导出 `PRESENTATION_META_VERSION = 1`、`STATUS_META_VERSION = 1`、`PRESENTATION_META_FIELDS`、`STATUS_META_FIELDS`、`assertMetaContract()`；`presentMeta` 与 `terminalStatusMeta` 输出 `schema` 版本字段，`client.js` 只读 `schema === 1` 的 `status_meta`；`tests/contract.test.js` 断言字段集与常量一致、schema 版本随输出携带。
 8. D8：真机补测 C/E/F 与 GUI 目视（需要时使用带 token 的 `verify-b3.mjs`/截图脚本）；无法验证的项记录具体原因。
 9. V3-8 性能基线写入 VALIDATION.md；更新 README/IMPLEMENTATION-NOTES。
 

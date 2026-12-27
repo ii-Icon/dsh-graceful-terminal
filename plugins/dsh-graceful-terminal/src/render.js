@@ -4,6 +4,8 @@
  * @module dsh-graceful-terminal/render
  */
 
+import { STATUS_META_VERSION } from './contract.js';
+
 /**
  * @param {object} result a canonical TermRunResult.
  * @returns {string} the first line of a term_run result.
@@ -214,7 +216,7 @@ export function terminalStatusMeta(state, runs = []) {
     }
     : null;
   return {
-    schema: 1,
+    schema: STATUS_META_VERSION,
     shell: typeof value.shell === 'string' ? value.shell : null,
     session_cwd: typeof value.session_cwd === 'string' ? value.session_cwd : null,
     persistent: {

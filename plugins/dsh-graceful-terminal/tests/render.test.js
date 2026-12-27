@@ -156,6 +156,7 @@ test('presentMeta exports only stable whitelisted fields', () => {
   const full = foreground({ sandbox: { mode: 'workspace-write', denied: false }, job_id: 'term_run-x' });
   const meta = presentMeta(full);
   assert.deepEqual(meta, {
+    schema: 1,
     kind: 'foreground',
     ok: true,
     exit_code: 0,

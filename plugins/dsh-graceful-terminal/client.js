@@ -17,10 +17,13 @@ window.__ModuleLoader__.load({
 
     /** Read-only terminal status facts reported by the Host (term_state.status_meta), keyed by Session. */
     const STATUS = new Map();
+    const STATUS_SCHEMA_VERSION = 1;
     /** @type {Map<unknown, Set<() => void>>} */
     const STATUS_LISTENERS = new Map();
     function readStatus(sessionId) {
-      return STATUS.get(sessionId) ?? null;
+      const status = STATUS.get(sessionId);
+      if (status === null || typeof status !== 'object' || status.schema !== STATUS_SCHEMA_VERSION) return null;
+      return status;
     }
     function notifyStatus(sessionId) {
       const listeners = STATUS_LISTENERS.get(sessionId);
