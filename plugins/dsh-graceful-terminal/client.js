@@ -79,6 +79,7 @@ window.__ModuleLoader__.load({
         'run.title': '运行命令',
         'run.titleBackground': '后台运行命令',
         'run.running': '运行中',
+        'run.background': '后台运行',
         'run.ok': '完成',
         'run.failed': '失败',
         'run.promoted': '已转入后台',
@@ -114,6 +115,7 @@ window.__ModuleLoader__.load({
         'run.title': 'Run command',
         'run.titleBackground': 'Run command in background',
         'run.running': 'Running',
+        'run.background': 'Running in background',
         'run.ok': 'Done',
         'run.failed': 'Failed',
         'run.promoted': 'Moved to background',
@@ -255,7 +257,7 @@ window.__ModuleLoader__.load({
       if (typeof meta.signal === 'string' && meta.signal !== '') return t('run.signal', { signal: meta.signal });
       if (meta.timed_out === true && typeof meta.timeout_ms === 'number') return t('run.timedOut', { ms: meta.timeout_ms });
       if (meta.kind === 'promoted') return t('run.promoted');
-      if (meta.kind === 'background') return t('run.promoted');
+      if (meta.kind === 'background') return t('run.background');
       if (typeof meta.exit_code === 'number' && meta.exit_code !== 0) return t('run.exitCode', { code: meta.exit_code });
       return meta.ok === false ? t('run.failed') : t('run.ok');
     }

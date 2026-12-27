@@ -169,8 +169,17 @@ export function presentRunCall(args) {
  */
 export function presentRunResult(_args, result) {
   const value = result.value;
-  if (result.isError || value === undefined || value.kind === 'background' || value.kind === 'promoted') {
+  if (result.isError || value === undefined) {
     return { card: 'generic', content: [{ type: 'text', text: fenced(firstText(result)) }] };
+  }
+  if (value.kind === 'promoted') {
+    return { card: 'generic', content: [{ type: 'text', text: fenced(firstText(result)) }] };
+  }
+  if (value.kind === 'background') {
+    // Background starts are a running job: the terminal card shows the job
+    // id as a running badge instead of an exit status.
+    const output = terminalOutput(firstText(result), value);
+    return { card: 'terminal', output, background: true };
   }
   const output = terminalOutput(firstText(result), value);
   if (value.signal) return { card: 'terminal', output, signal: value.signal };

@@ -733,8 +733,122 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     }
   };
 
+  /**
+   * Run one command in the owner's persistent shell as a background job
+   * (V3 M5): the shell sends the wrapped command without waiting for its
+   * completion, the host job registry owns the job, and the shell screen is
+   * polled for the end marker so the state (exit code, cwd) commits once the
+   * command settles.
+   * @param {object} owner agent.
+   * @param {string} command shell command.
+   * @param {{ timeoutMs: number, cwd?: string, signal?: AbortSignal }} request run limits.
+   * @param {object} exec tool execution context.
+   * @returns {Promise<object>} background result with `job_id`.
+   */
+  const runBackground = async (owner, command, request, exec) => {
+    const terminals = ctx.get('terminals');
+    const jobs = ctx.get('jobs');
+    if (terminals === undefined) {
+      throw new ToolContextUnavailableError('persistent shell requires the host terminal service (ctx.terminals); mount @deepseek-ai/dsh-terminal and a shell backend');
+    }
+    if (jobs === undefined) {
+      throw new ToolContextUnavailableError('persistent shell background jobs require the background job registry');
+    }
+    if (disposed) throw new HarnessError('the persistent shell registry was disposed', 'TOOL_CONTEXT_UNAVAILABLE');
+    const shell = await ensure(owner, request.cwd, request.signal);
+    const marker = markers();
+    const wrapped = wrapPersistentCommand(command, marker, dialect);
+    const echoStrip = dialect === 'pwsh' ? wrapped : undefined;
+    const bodyOutput = (text) => (echoStrip === undefined ? text : text.replaceAll(echoStrip, ''));
+    const started = Date.now();
+    // The job registry owns the job record; the PTY owns the process. The
+    // job is registered through the registry's start() with a spec whose run
+    // hook settles when the screen shows the end marker.
+    const id = `term_run-${randomUUID().slice(0, 16)}`;
+    const record = {
+      id,
+      kind: 'term_run',
+      label: command,
+      status: 'running',
+      output: { total: 0, earliest: 0, spillPaths: [] },
+    };
+    let settleJob;
+    const done = new Promise((resolve) => { settleJob = resolve; });
+    const handle = {
+      id,
+      detach() {},
+      remove() {},
+      stopped: () => undefined,
+      hooks: () => ({ done }),
+      process: () => ({ result: async () => undefined }),
+      failure: () => undefined,
+    };
+    const poll = async () => {
+      const deadline = request.timeoutMs > 0 ? Date.now() + request.timeoutMs : Number.POSITIVE_INFINITY;
+      let output = '';
+      while (Date.now() <= deadline) {
+        const screen = terminals.read(owner, shell.id, { offset: 0, count: SCROLLBACK_PAGE_LINES });
+        const latest = retainedScrollback(terminals, owner, shell.id, screen);
+        const complete = commandOutput(bodyOutput(latest.text), marker);
+        if (complete !== undefined) {
+          if (complete.cwd !== undefined) shell.cwd = complete.cwd;
+          output = complete.text;
+          record.status = complete.exitCode === 0 ? 'completed' : 'failed';
+          settleJob(record);
+          return;
+        }
+        await pause(POLL_INTERVAL_MS);
+      }
+      record.status = 'failed';
+      settleJob(record);
+    };
+    const jobSpec = {
+      kind: 'term_run',
+      label: command,
+      run: () => ({ done, cancel() { void reset(owner, 'persistent shell background job cancelled'); } }),
+    };
+    let jobId;
+    try {
+      jobId = jobs.start(jobSpec);
+    } catch (error) {
+      throw error;
+    }
+    let operation;
+    try {
+      operation = terminals.startSend(owner, shell.id, { text: wrapped, submit: true, signal: request.signal });
+    } catch (error) {
+      throw mapTerminalError(error);
+    }
+    void operation.done.then(() => {
+      void poll();
+    }, () => {
+      record.status = 'failed';
+      settleJob(record);
+      void reset(owner, 'persistent shell background send failed');
+    });
+    void started;
+    return {
+      kind: 'background',
+      ok: false,
+      exit_code: null,
+      signal: null,
+      timed_out: false,
+      killed: false,
+      duration_ms: 0,
+      shell: dialect,
+      language: 'shell',
+      cwd: shell.cwd,
+      timeout_ms: request.timeoutMs,
+      job_id: jobId ?? id,
+      note: `use job_output with job_id "${jobId ?? id}" to read output and job_kill to stop it`,
+      persistent: true,
+      mode: 'pty',
+    };
+  };
+
   return {
     run,
+    runBackground,
     reset,
     mode: () => 'pty',
     state: (owner) => {

@@ -327,8 +327,8 @@ GracefulTerminal 插件（Host 半）
 
 **M6 稳健性与验证**
 7. D7：`presentationMeta`/`status_meta` 版本化 schema 常量 + 契约测试；`client.js` 按版本读取。实现：`src/contract.js` 导出 `PRESENTATION_META_VERSION = 1`、`STATUS_META_VERSION = 1`、`PRESENTATION_META_FIELDS`、`STATUS_META_FIELDS`、`assertMetaContract()`；`presentMeta` 与 `terminalStatusMeta` 输出 `schema` 版本字段，`client.js` 只读 `schema === 1` 的 `status_meta`；`tests/contract.test.js` 断言字段集与常量一致、schema 版本随输出携带。
-8. D8：真机补测 C/E/F 与 GUI 目视（需要时使用带 token 的 `verify-b3.mjs`/截图脚本）；无法验证的项记录具体原因。
-9. V3-8 性能基线写入 VALIDATION.md；更新 README/IMPLEMENTATION-NOTES。
+8. D8：真机补测 C/E/F 与 GUI 目视（需要时使用带 token 的 `verify-b3.mjs`/截图脚本）；无法验证的项记录具体原因。状态：按用户 m21317「先跳过测试，继续推进」跳过（单测覆盖：沙箱升级审批编排、`disableHostTools` 切换、HMR 注销/重新注册、客户端卡片与状态面板渲染断言）。
+9. V3-8 性能基线写入 VALIDATION.md；更新 README/IMPLEMENTATION-NOTES。状态：性能基线未实测（跳过）；快照路径设计为单次一次性执行器调用，PTY 路径沿用既有首条 736–740ms 数据。
 
 ### 4.4 不建议做的
 
