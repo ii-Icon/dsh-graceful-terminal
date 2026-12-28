@@ -1,6 +1,6 @@
 # Graceful Terminal v1 规格
 
-本文件定义 `dsh-graceful-terminal` 第一个可用版本的工具、配置、结果字段与验收标准。实现必须遵守工作区根目录 [DSH-插件开发规范](../../docs/DSH-插件开发规范.md)（下称"根规范"），并在实现前用运行中 DSH 的 `dsh-doc` 参考核对下列公开接口。
+本文件定义 `dsh-graceful-terminal` 第一个可用版本的工具、配置、结果字段与验收标准。实现遵守 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) 中的构建、安装与宿主接口约束，并在实现前用运行中 DSH 的 `dsh-doc` 参考核对下列公开接口。
 
 ## 1. 范围
 
@@ -121,7 +121,7 @@ type OutputChunk = {
 5. `on_timeout: 'promote'` 且存在 `ctx.jobs` 时：命令一开始就注册为 attached job（或按宿主 `tool-bash` 的同等做法），等待到 `timeout`；超时后 detach 并返回 `kind: 'promoted'` 与 `job_id`，已产生的输出作为该 job 的首次可读输出。
    - 若 `ctx.jobs` 不存在或 `promoteOnTimeout` 不可能（无 job registry），则回退为执行器的 `'kill'` 超时路径，结果 `timed_out: true, killed: true`。
 6. `on_timeout: 'kill'`：直接使用执行器的 `'kill'` 策略，返回 `kind: 'foreground'` 且 `timed_out` 可能为真。
-7. `exec.signal` 触发时：停止等待，按宿主约定让工具返回被中止（抛出/返回中止错误，遵循根规范"遵守 `exec.signal`"）。
+7. `exec.signal` 触发时：停止等待，按宿主约定让工具返回被中止（抛出/返回中止错误，遵循 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) 中"遵守 `exec.signal`"的约束）。
 8. 基础设施失败由 `ctx.shell.execute`/`result()` reject；插件把它转为带稳定 `code` 的 `HarnessError` 子类（如 `SHELL_UNAVAILABLE`、`WORKDIR_UNAVAILABLE`、`SCRIPT_RUNTIME_UNAVAILABLE`），而不是吞掉。
 9. **只读结果**：写入 `ctx.jobs` 与游标状态，不能修改 session log；不依赖全局可变状态。
 

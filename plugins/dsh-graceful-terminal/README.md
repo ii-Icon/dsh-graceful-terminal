@@ -6,7 +6,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 
 - 包名：`dsh-graceful-terminal`
 - 显示名：`更优雅的终端` / `Graceful terminal`
-- 规范：[工作区根规范](../../docs/DSH-插件开发规范.md)
+- 开发规范：[IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md)（目录、构建、安装约束与验证）与 [DESIGN.md](DESIGN.md)（设计、配置与里程碑）
 
 ## 文档
 
