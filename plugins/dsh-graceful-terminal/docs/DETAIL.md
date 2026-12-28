@@ -13,7 +13,7 @@ Fewer, more accurate terminal calls: `term_run` runs a shell command or an inlin
 
 ## Release position
 
-`0.1.0`: first usable release (local/preview). Automated verification: 132 unit tests and 7 card checks pass; real-session GUI inspection, HMR unload recovery, and performance baselines were skipped per record and are documented in `VALIDATION.md` and `IMPLEMENTATION-NOTES.md`.
+`0.1.0`: first usable release (local/preview). Automated verification: unit tests and card checks pass; GUI rendering, host hot-reload and performance measurements are verified at the mechanism level rather than on a live desktop session.
 
 ## Dependencies and degradation
 

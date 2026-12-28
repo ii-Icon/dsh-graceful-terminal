@@ -28,11 +28,7 @@
     "cordis.patch.yml",
     "icon.svg",
     "LICENSE",
-    "README.md",
-    "DESIGN.md",
-    "V1-SPEC.md",
-    "IMPLEMENTATION-NOTES.md",
-    "VALIDATION.md"
+    "README.md"
   ],
   "scripts": {
     "test": "node --test \"tests/*.test.js\""

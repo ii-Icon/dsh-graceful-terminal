@@ -1,6 +1,6 @@
 // Reproduce a tool facet list as it is persisted in a session and let the
 // plugin's client module render a term_run card. This is a headless fixture
-// for VALIDATION.md D (visual check is done separately in the browser); it
+// for the client card checks (visual check is done separately in the browser); it
 // prints the React element tree and asserts the visible copy and states.
 //
 // Usage: node scripts/verify-card.mjs            (asserts, prints a summary)
@@ -169,7 +169,7 @@ for (const entry of cases) {
   console.log(`PASS ${entry.name}: ${text.replace(/\s+/g, ' ').slice(0, 160)}`);
 }
 
-// Terminal status panel (M3): the section renders term_state.status_meta facts
+// Terminal status panel: the section renders term_state.status_meta facts
 // and the read-only activity mirrors them for the Session panel.
 const status = {
   schema: 1,
