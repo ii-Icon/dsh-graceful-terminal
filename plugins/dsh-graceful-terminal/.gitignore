@@ -1,2 +1,4 @@
 # 构建产物，由 `node scripts/build.mjs` 从 src/ 生成
 lib/
+# 本地打包的发布 tarball
+*.tgz

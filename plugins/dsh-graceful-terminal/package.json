@@ -30,7 +30,8 @@
     "README.md",
     "DESIGN.md",
     "V1-SPEC.md",
-    "IMPLEMENTATION-NOTES.md"
+    "IMPLEMENTATION-NOTES.md",
+    "VALIDATION.md"
   ],
   "scripts": {
     "test": "node --test \"tests/*.test.js\""
