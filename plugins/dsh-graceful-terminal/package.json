@@ -12,6 +12,7 @@
     "shell"
   ],
   "license": "MIT",
+  "description": "Let agents use the terminal with fewer, more accurate calls: structured results, paginated output, persistent shells, and sandbox facts.",
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",
@@ -27,6 +28,7 @@
     "docs",
     "cordis.patch.yml",
     "icon.svg",
+    "LICENSE",
     "README.md",
     "DESIGN.md",
     "V1-SPEC.md",

@@ -164,3 +164,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 - 持久 shell（`enablePersistent: true`，默认开启）依赖宿主 `ctx.terminals` 的后端（默认 `shell`，`terminalBackendType` 可选其它已注册类型）；当前 Desktop 0.2.2 组合未挂载终端服务。官方 `@deepseek-ai/dsh-experimental-terminal-bundle`（已在安装内，默认隐藏）插入 `@deepseek-ai/dsh-terminal`、`dsh-terminal-panel`、`dsh-tool-terminal`；在 profile 启用该 bundle 并重启后，`ctx.terminals` 才可用（`term_session` 同时出现）。也可在组合里另挂 `@deepseek-ai/dsh-terminal` 与 shell 后端。`persist` 仅用于 `language: "shell"` 的前景调用（与脚本、`run_in_background`、`stdin` 互斥）。启动时 init 按方言选择：bash 发 `stty -echo; set +H`，pwsh 发 `$ProgressPreference = 'SilentlyContinue'`（pwsh 回显的包装行由插件剥离，命令经单行 `Invoke-Expression` 包装，退出码取 `$LASTEXITCODE`）。pwsh 持久 shell 已在真机启用并验证（见痛点表 A1/A4 行）；`dsh-terminal-bash` 的 `shellDialect` 默认恒为 `bash`（Windows 也如此），若后端未显式配置 `pwsh` 而插件按平台推断为 `pwsh`，两者方言会不一致。持久 shell 已声明的变量名未在 `term_state` 单独列出。
 - 真实宿主验证（Desktop 0.2.2-rc.5）记录在 [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md) §8；未在真实会话中实测的项已在该节列出。
 - `term_session` 依赖宿主 `ctx.terminals`（`@deepseek-ai/dsh-tool-terminal`）；未挂载该服务时工具不注册（`enableSessions: "auto"`），`ctx.inject` 会在服务（含晚于插件加载的挂载）可用后自动注册；若用官方 `@deepseek-ai/dsh-experimental-terminal-bundle` 挂载，该服务位于 `isolate: { terminals: true }` 的组内，须按「启用步骤」第 4 步在 profile `cordis.patch.yml` 中与组共享同一 `terminals` 隔离标签，否则组外插件永远看不到它（`term_run(persist: true)` 同受影响）。需要时在组合里挂载终端工具包，或设 `enableSessions: "always"` 让加载显式失败。启用后已在真机验证 `term_session` 出现与 `list` 返回空列表（见痛点表 A6 行），各 action 的完整 OT 往返由假终端服务单测与宿主 schema 校验覆盖。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
