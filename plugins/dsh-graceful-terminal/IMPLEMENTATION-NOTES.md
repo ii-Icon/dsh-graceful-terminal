@@ -136,7 +136,7 @@ plugins/dsh-graceful-terminal/
   - A：5 次 `Get-Location` persist 全部 ok/exit 0/时长 736、737、734、739、740ms（当前构建新 shell 首条 4175/4147ms，另一次 4255ms），stdout 仅 Path/----/路径、无 `__DSH_GRACEFUL_` 行、note 为空、cwd 与 `term_state().persistent.shell.cwd` 一致（D:\WorkSpace\DSHWorkSpace\DSH-PluginDevelop）；慢命令 `Start-Sleep -Milliseconds 800; Get-Location` ok 1531ms（单测/宿主发送基底 ~0.7s + 600ms spawn 等待，高于清单预期的 800~1100ms）。
   - B1：`Start-Sleep -Seconds 30, persist:true, timeout:1500` → failed、`timed out after 1500ms`、`killed by on_timeout`、2268ms、`reset: true`、`reset_reason: persistent shell command timed out`、note 含 was reset；随后 `Get-Location` 在新 pty-N 上 ok exit 0。
   - B2：`term_session(action:"list")` 返回 `(no terminal sessions)`（旧 pty 不在列表）；`term_state` 为新 pty-N running、cwd 正确。
-  - B3：未能自动执行（需要在工具调用等待期间由用户点 GUI 的停止/中断按钮；自动化会话无法自行中断当前工具调用）。abort 分支由 `tests/persistent.test.js` 的 `persistent registry resets the shell on timeout, abort, send failure and shell exit` 覆盖（ToolAbortedError ABORTED，state undefined），待人工补测。
+  - B3：用户 m25356 手工在 GUI 点击停止：`Start-Sleep -Seconds 20` persist 运行中被中止，未留下可用旧会话；随后 `Get-Location` persist 返回 ok/exit 0（新 pty-N），`term_state` 无终端会话、持久 shell 可用。通过。
   - B4：`exit` persist → failed、`exit code 0`、498ms、`reset: true`、`persistent shell exited with code 0 and was reset`、reset_reason `persistent shell exited`；随后 `Get-Location` persist 在新 shell 成功。
   - C：跳过（`term_state` 显示 shell: workspace-write、审批策略 never，schema 无 `sandbox_permissions`；升级编排由 5 个 mock 单测覆盖）。
   - D：跳过（需要人工在 Web GUI 目视卡片分页/折叠/深浅色并刷新验证重放；单测覆盖卡片结构与 locale 字典）。

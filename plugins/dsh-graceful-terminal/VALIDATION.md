@@ -113,7 +113,7 @@ term_session(action: "list")
 | `term_session(action: "list")` | 旧 `pty` 不在列表中 |
 | 单测对照 | `persistent registry resets the shell on timeout, abort, send failure and shell exit` 的 abort 分支（`ToolAbortedError` code `ABORTED`，`registry.state(agent) === undefined`） |
 
-**实际结果**：未执行（需要用户在工具调用进行期间点击 GUI 的停止/中断按钮；当前自动化会话无法自行中断正在等待的工具调用，且会话内没有暴露停止按钮的接口）。代码路径已由单测 `persistent registry resets the shell on timeout, abort, send failure and shell exit` 的 abort 分支覆盖（ToolAbortedError code ABORTED，registry.state(agent) === undefined），实现为 exec.signal.aborted 时 reset(owner, "persistent shell command aborted") 并在下次 persist 新建 shell。结论：跳过（需人工 GUI 操作），待补测；脚本化入口 `scripts/verify-b3.mjs` 已就绪（`check`/`abort`）。
+**实际结果**：用户手工执行（m25356，Desktop 0.2.2-rc.5，pwsh 7.7，`preset: standard` 配置）。`term_run(description: "sleep until aborted by the user", command: "Start-Sleep -Seconds 20", persist: true)` 运行期间点停止按钮中止：该调用被中断，未留下可用的持久会话。随后 `term_run(description: "check shell after abort", command: "Get-Location", persist: true)` 返回 `ok: true`、`exit_code: 0`，cwd 为 `D:\WorkSpace\DSHWorkSpace\DSH-PluginDevelop`，persistent shell 可用（新建了 `pty-N`）；`term_state` 显示 shell `workspace-write`、session cwd 同上、持久 shell 已启用，无后台作业或终端会话（旧 `pty` 不在列表中）。附注：用户把 description 写成 4 个单词时被参数校验拒绝（`INVALID_ARGS`，description 需 5–10 个单词），这是他遇到的易踩点。结论：通过（中止后持久 shell 重置并在新会话上恢复；具体 `reset_reason`/`note` 文案未由用户回传，由单测同路径覆盖）。
 
 ### B4 worker 退出后重建
 
@@ -189,7 +189,7 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 | 项 | 状态 | 备注 |
 |---|---|---|
 | A 首条命令计时 | 通过 | 5 次 Get-Location 均 ok/exit 0（736–740ms，修复 spawn 前新 shell 首条 4175/4147ms）；慢命令 1531ms；无 note、无包装行、cwd 一致（见上表） |
-| B1–B4 重置语义 | B1/B2/B4 通过；B3 单测通过（未在真机 GUI 点击停止） | B1 超时 2268ms reset（timed out 1500ms）；B2 旧 pty 不在列表；B4 exit 后 reset 并在新 shell 成功；B3 的 abort/reset 语义由 `tests/persistent.test.js` 覆盖，中止路径再经 `tests/composition.test.js` 的 in-flight abort 断言（工具在宿主操作 settle 后抛 `ABORTED`）；真机 GUI 停止按钮未点击 |
+| B1–B4 重置语义 | B1/B2/B4 通过；B3 真机通过（用户手工点停止按钮） | B1 超时 2268ms reset（timed out 1500ms）；B2 旧 pty 不在列表；B4 exit 后 reset 并在新 shell 成功；B3 见上「B3 实际结果」（m25356）：中止调用被中断，随后 `term_run(persist: true)` `ok/exit 0`、`term_state` 无终端会话、持久 shell 可用 |
 | C 沙箱升级 | 机制级通过（组合测试） | 本机会话 approval=never 无 `sandbox_permissions` 字段，未做真机弹窗；`tests/approval.test.js`（C/C2/C3/C4）经组合 apply 验证批准（`approval.request` 一次、以升级模式执行一次、下次调用回到 standing 模式）、拒绝/取消/不可用（稳定 code 且未执行命令）、非受限执行器不广告字段、`term_session` 不走审批 |
 | D 客户端卡片 | 渲染通过；GUI 目视未做 | `node scripts/verify-card.mjs` 7 项 PASS；`scratch/bundle-probe.mjs` 用 Playwright headless Chrome 加载 `client.js` 断言 4 项注册（locale、`tool.call.toolview`、`conversation.session.panel.section` order 310、`sessionPanelActivities` order 320）与 disposer 可调用；真实 GUI 与重放未目视 |
 | E disableHostTools: [] | 机制级通过（组合测试） | `tests/lifecycle.test.js` E/E2：`disableHostTools: []` 不产生 deny 层，宿主 `bash`/`pwsh` 与 `term_*` 共存；默认预设不隐藏宿主工具，`preset: 'standard'` 才隐藏；真机重启后未重新核对工具表 |
@@ -201,7 +201,7 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 
 | 项 | 未做的原因 | 替代验证（单测/脚本） |
 |---|---|---|
-| B3 GUI 停止按钮 | 需人工在 GUI 会话中点击停止按钮 | `tests/persistent.test.js` 的 abort/reset 用例；`tests/approval.test.js` 与 `tests/composition.test.js` 的 in-flight abort 断言；`scripts/verify-b3.mjs` 可带 `DSH_WEB_TOKEN` 运行 |
+| B3 GUI 停止按钮 | 已由用户手工完成（m25356，见「结论汇总」） | `tests/persistent.test.js` 的 abort/reset 用例；`tests/composition.test.js` 的 in-flight abort 断言；`scripts/verify-b3.mjs` 仍可在有 token/cookie 时自动点击 |
 | C 沙箱升级真机 | 当前会话 approval=never、无 `sandbox_permissions` 字段 | `tests/plugin.test.js` 的审批 mock 单测 + `tests/approval.test.js` C/C2/C3/C4（经组合 apply 的批准/拒绝/取消/不可用/非受限执行器不广告字段/仅 term_run 走审批） |
 | D GUI 卡片目视 | 需人工目视与重放 | `node scripts/verify-card.mjs` 7 项 PASS（卡片 4 用例 + 状态面板 zh/en/空态 + activity 注册）；`scratch/bundle-probe.mjs` 用 Playwright headless Chrome 加载 `client.js` 断言 4 项注册与 disposer |
 | E `disableHostTools: []` 重启回归 | 切 config 需重启 Desktop 新建会话 | `tests/config.test.js`、`tests/plugin.test.js`；`tests/lifecycle.test.js` E/E2 经组合 apply 验证无 deny、宿主工具与 `term_*` 共存、`preset: 'standard'` 隐藏 |
@@ -218,4 +218,4 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 | V5-4 按 Agent 记忆默认后端 | 通过（单测） | 一次路由到 PTY 后脚本/普通命令沿用 PTY；reset 清空两边状态与偏好 |
 | V5-5 term_state/客户端 | 通过（单测 + 卡片） | term_state 报告默认后端（snapshot→pty 切换）；scripts/verify-card.mjs 7 项 PASS |
 | V5-6 配置校验 | 通过（单测） | persistentPreference 非法值抛 persistentPreference must be "snapshot", "pty", or "off" |
-| 真机 GUI 目视（V5） | 未做（机制级验证通过） | Web GUI 需认证 token（进程内随机，不落盘），无法自动化取到；`tests/composition.test.js` 覆盖组合、`tests/lifecycle.test.js` 覆盖生命周期、`tests/approval.test.js` 覆盖审批、`scripts/verify-card.mjs` 7 项 PASS、`scratch/bundle-probe.mjs` 覆盖 `client.js` 模块加载与 4 项注册 |
+| 真机 GUI 目视（V5） | 未做（机制级验证通过） | 用户的 Desktop 窗口是 `dsh-app://app/` 桌面壳，Web 页面（`http://127.0.0.1:27104`）无可用 token/cookie 取得（进程内随机，不落盘；无凭据与假 token 均 401）；`tests/composition.test.js` 覆盖组合、`tests/lifecycle.test.js` 覆盖生命周期、`tests/approval.test.js` 覆盖审批、`scripts/verify-card.mjs` 7 项 PASS、`scratch/bundle-probe.mjs` 覆盖 `client.js` 模块加载与 4 项注册 |
