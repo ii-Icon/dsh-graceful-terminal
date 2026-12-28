@@ -207,3 +207,15 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 | E `disableHostTools: []` 重启回归 | 切 config 需重启 Desktop 新建会话 | `tests/config.test.js`、`tests/plugin.test.js`（默认 `[]`、`standard`/`full` 隐藏、apply 隐藏与放行） |
 | F HMR 卸载恢复 | 需 `plugin_manager` 禁用/重载后人工目视 | `tests/plugin.test.js` 注销/清理与重新启用无重复注册 |
 | V3-8 性能基线 | 跳过真机计时 | `tests/snapshot.test.js` 断言快照路径每次 persist 恰好 1 次 `shell.execute`（V4-4）；PTY 首条数据沿用既有 736–740ms |
+
+## V5 验证说明（快照优先 + 自动路由）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| V5-1 快照优先、按需路由 | 通过（单测） | tests/persistent-router.test.js：默认偏好下 echo/cd 走快照（fake snapshot 记录调用），alias/函数/source/交互程序路由到 PTY |
+| V5-2 自动播种 | 通过（单测） | 同上：首次路由 PTY 前先发 cd + export 播种命令（pty.calls.run[0] 含 cd/export），再执行原命令 |
+| V5-3 显式偏好与 V4 兼容 | 通过（单测） | persistentPreference pty 全部走 PTY；off 保持 V4（mode() 报告 pty/snapshot）；无 PTY 退化 snapshot |
+| V5-4 按 Agent 记忆默认后端 | 通过（单测） | 一次路由到 PTY 后脚本/普通命令沿用 PTY；reset 清空两边状态与偏好 |
+| V5-5 term_state/客户端 | 通过（单测 + 卡片） | term_state 报告默认后端（snapshot→pty 切换）；scripts/verify-card.mjs 7 项 PASS |
+| V5-6 配置校验 | 通过（单测） | persistentPreference 非法值抛 persistentPreference must be "snapshot", "pty", or "off" |
+| 真机 GUI 目视（V5） | 跳过 | 与 V4 相同：Web GUI 需认证 token，无 GUI 目视证据；单测与卡片验证覆盖行为 |

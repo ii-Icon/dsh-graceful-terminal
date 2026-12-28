@@ -56,6 +56,7 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
    - `standard`：`enablePersistent: true`、`enableSessions: "auto"`、隐藏 `bash`/`pwsh`（只保留 `term_*` 一套入口）。
    - `full`：`enablePersistent: true`、`enableSessions: "always"`、`disableHostTools: ["bash", "pwsh"]`、`persistentMode: "pty"`（要求终端服务必须挂载）。
    - `persistentMode`：`auto`（默认，有 `ctx.terminals` 且后端匹配时用 PTY，否则用快照模式）、`pty`、`snapshot`（无终端服务时也能跨调用保留 cwd 与导出变量，无交互能力）。
+   - `persistentPreference`（V5）：`snapshot`（默认，快照优先；普通命令走快照快速路径，函数/alias/`source`/交互程序自动路由到 PTY 并从快照状态播种）、`pty`（全部走 PTY，`preset: full` 默认）、`off`（保持 V4 行为，由 `persistentMode` 决定）。
    ```yaml
    - id: graceful-terminal
      name: dsh-graceful-terminal
@@ -121,6 +122,8 @@ DeepSeek Harness 插件：让 Agent 以更少、更准的调用使用终端命�
 | 超时 / 取消 / 退出重置 | 关闭 PTY 并标 `reset: true` | 丢弃快照并标 `reset: true` |
 | 依赖 | `ctx.terminals` + 匹配后端 | 仅 `ctx.shell` |
 | 首条延迟 | 约 0.7–2.3s（屏幕轮询） | 单次一次性执行器调用（无轮询） |
+
+**V5 自动路由（`persistentPreference: "snapshot"` 默认）**：组合同时有 `ctx.terminals` 与 `ctx.shell` 时，`term_run(persist: true)` 的普通命令（`echo`、`cd`、`export`）仍走快照快速路径（每次一次 `shell.execute`）；遇到快照无法承载的命令——函数/alias 定义（`f() {}`、`alias ll=...`）、`source`/`.`、交互程序（`read`/`select`/`vim`/`ssh` 等）或 `sudo`/`doas`——自动路由到 PTY 持久 shell，并在首次路由前用快照的 cwd 与导出变量播种 PTY shell，结果为 `routed to the PTY persistent shell (原因)` 带 `note`；此后该 Agent 的默认后端为 PTY，脚本与后台命令沿用。`persistentPreference: "pty"` 全部走 PTY；`"off"` 保持 V4 由 `persistentMode` 决定。`term_state.persistent.mode` 报告 Agent 当前默认后端。
 | `term_state.persistent.mode` / `status_meta.persistent.mode` / `presentMeta.mode` | `pty` | `snapshot` |
 
 ## 痛点的解决效果（V1 当前实现）

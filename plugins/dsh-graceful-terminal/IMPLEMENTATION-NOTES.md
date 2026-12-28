@@ -173,3 +173,10 @@ plugins/dsh-graceful-terminal/
 - **M7 快照模式可观测与对称**：客户端状态面板显示 `panel.modePty`/`panel.modeSnapshot`（PTY 模式/快照模式）徽标（`modeLabel`），最近一次运行的 `run.mode` 也进入「最近一次命令」行；`scripts/verify-card.mjs` 状态面板断言加入快照模式徽标（zh/en）；README 新增「持久 shell 模式对照（V4 M7）」表（cwd、导出变量、函数/alias、交互、后台、脚本、重置、依赖、首条延迟、mode 字段）；PTY 模式脚本 persist 返回带说明的 `TOOL_ARGS_ERROR`（可路由，未实现脚本经 PTY 包裹）。
 - **M8 宿主契约回归网**：`tests/contract.test.js` 扩展 `probeHost` 逐服务缺失矩阵、`resolvePersistentMode` 全部组合、`capabilityNotes` 每条缺失对应一条 note、无 `get`/`on` 的 ctx 容错；新增 `tests/host-contract.test.js`：快照 registry 最小 shell 桩（run/state/envFor/缺 shell 缺 jobs 缺 shell 的 coded error）、PTY registry 最小 terminals 桩（spawn/startSend/read/kill 完成一次 run、缺 terminals/缺 jobs 的 coded error）、`term_run`/`term_state` 最小宿主降级与 `notes`、`presentMeta` 对残缺值的容错。
 - **测试**：`node --test "tests/*.test.js"` 118/118 通过；`node scripts/verify-card.mjs` 7 项 PASS；`node scripts/build.mjs` 已重建 `lib/`。
+
+## 12. V5 实现记录（M10–M12）
+
+- **M10 快照优先 + 自动路由**：原 PTY 实现迁到 src/persistent-pty.js，src/persistent.js 只保留再导出（既有测试导入路径不变）。新增 src/persistent-router.js：classifyPersistentCommand 判断函数/alias 定义（persistent-plan.js 的 pty-only）、source/.、交互程序（read/select/vim/ssh 等）与 sudo/doas；seedCommand 从快照状态生成 cd/Set-Location + export/$env: 播种命令；createPersistentRouter 按 persistentPreference（默认 snapshot）路由：普通命令走快照快速路径，需要真 shell 的命令首次自动路由到 PTY 并播种，之后该 Agent 的默认后端为 PTY（脚本与后台沿用）。persistentPreference: 'off' 保持 V4 行为（由 persistentMode 决定，mode() 报告 pty/snapshot 而非 router）。src/index.js 改用 router；src/persistent-snapshot.js 增加 raw(owner) 供播种。
+- **M11 观测**：tools.js 的 term_state.persistent.mode 报告 Agent 默认后端（有状态取 shell.default_mode，否则 noticeMode()），shell 在默认后端为 PTY 时报告 PTY 会话；client.js modeLabel 支持 router（panel.modeRouter zh/en）；noticeMode() 在 snapshot 偏好下报告快照、在 pty 偏好且 PTY 不可用时报告快照供 capabilityNotes 降级说明。
+- **配置**：src/config.js 增加 persistentPreference（snapshot/pty/off，默认 snapshot；full 预设为 pty；compat/conservative/standard 为 snapshot），resolveConfig 校验非法值。
+- **验证**：node --test "tests/*.test.js" 132 通过（新增 tests/persistent-router.test.js 11 个用例）；node scripts/verify-card.mjs 7 项 PASS；node scripts/build.mjs 重建 lib/。

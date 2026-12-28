@@ -1159,12 +1159,24 @@ export function createStateTool(options) {
         ? ['DSH_SESSION_ID']
         : [];
       const persistentEnabled = config?.enablePersistent === true && persistent !== undefined;
-      const persistentShell = persistentEnabled && agent !== undefined ? persistent.state(agent) ?? null : null;
       const persistentMode = persistentEnabled && typeof persistent.mode === 'function' ? persistent.mode() : null;
+      // V5: with a router the agent's own preference (its default backend)
+      // decides; if that backend is the PTY, report the PTY record (or mark it
+      // not started) instead of the snapshot record.
+      const routerMode = persistentMode === 'router';
+      let persistentShell = persistentEnabled && agent !== undefined ? persistent.state(agent) ?? null : null;
+      if (persistentShell !== null && persistentShell.default_mode === 'pty' && typeof persistentShell.pty_session_id === 'string') {
+        persistentShell = { session_id: persistentShell.pty_session_id, cwd: persistentShell.cwd, default_mode: 'pty' };
+      }
+      // A router serves both backends: report the per-agent default backend
+      // once the agent has state, otherwise the effective (preferred) mode.
+      const persistentBackend = routerMode
+        ? (persistentEnabled ? (persistentShell?.default_mode ?? (typeof persistent.noticeMode === 'function' ? persistent.noticeMode() : null)) : persistentMode)
+        : persistentMode;
       const state = {
         shell: shell?.program?.dialect ?? shell?.sandboxMode ?? null,
         session_cwd: sessionCwd,
-        persistent: { enabled: persistentEnabled, mode: persistentMode, shell: persistentShell },
+        persistent: { enabled: persistentEnabled, mode: persistentBackend, shell: persistentShell },
         jobs,
         terminals,
         env: { dsh, session },

@@ -106,6 +106,7 @@ window.__ModuleLoader__.load({
         'panel.persistentOff': '未启用',
         'panel.modePty': 'PTY 模式',
         'panel.modeSnapshot': '快照模式',
+        'panel.modeRouter': '自动路由',
         'panel.jobs': '后台任务',
         'panel.terminals': '终端会话',
         'panel.env': 'DSH 变量',
@@ -144,6 +145,7 @@ window.__ModuleLoader__.load({
         'panel.persistentOff': 'Disabled',
         'panel.modePty': 'PTY mode',
         'panel.modeSnapshot': 'Snapshot mode',
+        'panel.modeRouter': 'Auto route',
         'panel.jobs': 'Background jobs',
         'panel.terminals': 'Terminal sessions',
         'panel.env': 'DSH variables',
@@ -302,6 +304,7 @@ window.__ModuleLoader__.load({
     function modeLabel(mode, t) {
       if (mode === 'pty') return t('panel.modePty');
       if (mode === 'snapshot') return t('panel.modeSnapshot');
+      if (mode === 'router') return t('panel.modeRouter');
       return '';
     }
 

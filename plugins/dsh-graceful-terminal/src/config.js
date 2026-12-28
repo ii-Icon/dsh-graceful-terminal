@@ -8,7 +8,7 @@
 
 const TOOL_NAME = /^[a-z][a-z0-9_]*$/;
 
-/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, persistentMode: 'auto' | 'pty' | 'snapshot', terminalBackendType: string }>} */
+/** @type {Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: string | undefined, nodePath: string | undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, persistentMode: 'auto' | 'pty' | 'snapshot', persistentPreference: 'snapshot' | 'pty' | 'off', terminalBackendType: string }>} */
 export const DEFAULT_CONFIG = Object.freeze({
   defaultTimeoutMs: 120000,
   maxTimeoutMs: 600000,
@@ -21,6 +21,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   enableSessions: 'auto',
   enablePersistent: true,
   persistentMode: 'auto',
+  persistentPreference: 'snapshot',
   terminalBackendType: 'shell',
 });
 
@@ -28,7 +29,7 @@ export const DEFAULT_CONFIG = Object.freeze({
  * Named configuration presets: one-line starting points for `preset` in
  * cordis.yml. Explicit fields win over the preset, so a preset can be tuned
  * per field. Each preset is a complete resolved configuration.
- * @type {Readonly<Record<'compat' | 'conservative' | 'standard' | 'full', Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: undefined, nodePath: undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, persistentMode: 'auto' | 'pty' | 'snapshot', terminalBackendType: string }>>>}
+ * @type {Readonly<Record<'compat' | 'conservative' | 'standard' | 'full', Readonly<{ defaultTimeoutMs: number, maxTimeoutMs: number, pageSizeBytes: number, guide: boolean, disableHostTools: readonly string[], pythonPath: undefined, nodePath: undefined, pumpIntervalMs: number, enableSessions: 'auto' | 'always' | 'never', enablePersistent: boolean, persistentMode: 'auto' | 'pty' | 'snapshot', persistentPreference: 'snapshot' | 'pty' | 'off', terminalBackendType: string }>>>}
  */
 export const PRESETS = Object.freeze({
   compat: Object.freeze({
@@ -36,18 +37,21 @@ export const PRESETS = Object.freeze({
     disableHostTools: Object.freeze([]),
     enablePersistent: true,
     persistentMode: 'auto',
+    persistentPreference: 'snapshot',
   }),
   conservative: Object.freeze({
     ...DEFAULT_CONFIG,
     disableHostTools: Object.freeze([]),
     enablePersistent: false,
     enableSessions: 'auto',
+    persistentPreference: 'snapshot',
   }),
   standard: Object.freeze({
     ...DEFAULT_CONFIG,
     disableHostTools: Object.freeze(['bash', 'pwsh']),
     enablePersistent: true,
     enableSessions: 'auto',
+    persistentPreference: 'snapshot',
   }),
   full: Object.freeze({
     ...DEFAULT_CONFIG,
@@ -55,6 +59,7 @@ export const PRESETS = Object.freeze({
     enablePersistent: true,
     enableSessions: 'always',
     persistentMode: 'pty',
+    persistentPreference: 'pty',
   }),
 });
 
@@ -130,6 +135,10 @@ export function resolveConfig(raw) {
   if (persistentMode !== 'auto' && persistentMode !== 'pty' && persistentMode !== 'snapshot') {
     throw new Error(`dsh-graceful-terminal: persistentMode must be "auto", "pty", or "snapshot", got ${JSON.stringify(persistentMode)}`);
   }
+  const persistentPreference = input.persistentPreference ?? base.persistentPreference;
+  if (persistentPreference !== 'snapshot' && persistentPreference !== 'pty' && persistentPreference !== 'off') {
+    throw new Error(`dsh-graceful-terminal: persistentPreference must be "snapshot", "pty", or "off", got ${JSON.stringify(persistentPreference)}`);
+  }
   const terminalBackendType = input.terminalBackendType ?? base.terminalBackendType;
   if (typeof terminalBackendType !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(terminalBackendType)) {
     throw new Error(`dsh-graceful-terminal: terminalBackendType must be a terminal backend type name, got ${JSON.stringify(terminalBackendType)}`);
@@ -146,6 +155,7 @@ export function resolveConfig(raw) {
     enableSessions,
     enablePersistent,
     persistentMode,
+    persistentPreference,
     terminalBackendType,
   };
 }

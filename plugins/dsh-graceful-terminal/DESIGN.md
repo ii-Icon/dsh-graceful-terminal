@@ -371,3 +371,43 @@ GracefulTerminal 插件（Host 半）
 - 不在插件内实现第二套 PTY 或进程执行器；只复用宿主 `ctx.shell`/`ctx.terminals`/`ctx.jobs`。
 - 不修改 `deepseek-harness/`；宿主默认组合未挂载 `ctx.terminals` 时只降级，不绕过。
 - 不把快照模式伪装成完整 PTY：函数/alias/交互程序仍要求 PTY 模式，文档明确。
+
+## 6. V5 规划：快照优先 + 自动路由
+
+> V4 已把 PTY 与快照两条路径的能力补齐（快照默认不隐藏宿主工具、PTY 后台与脚本 persist、元数据版本化）。V5 要解决的是 V4 遗留的三个体验弊端：**快照优先**（简单命令走快照快路径，需要真 shell 的命令自动路由到 PTY 并从快照状态播种）、**函数/alias 自动切换**（不再要求模型手动区分）、**终端状态面板显示可路由模式**。所有改变都是附加配置与路由层，不重写 V1–V4 的 PTY 实现。
+
+### 6.1 目标与成功标准
+
+| 编号 | 目标 | 可验证标准 |
+|---|---|---|
+| V5-1 | 快照优先，PTY 按需 | persistentPreference（默认 snapshot）下，term_run(persist: true) 的普通命令（echo、cd、export）走快照快速路径，每次只有一次 shell.execute；函数/alias 定义、source、交互程序（read/select/vim/ssh 等）首次出现时自动路由到 PTY（tests/persistent-router.test.js） |
+| V5-2 | 自动播种不丢状态 | 首次路由到 PTY 前用快照状态（cwd + 导出变量）播种 PTY shell（seedCommand，bash/pwsh 方言），结果为 routed to the PTY persistent shell (...) 带 note；播种命令计入 PTY 调用（tests/persistent-router.test.js：默认偏好路由用例） |
+| V5-3 | 显式偏好与 V4 兼容 | persistentPreference: 'pty' 全部命令走 PTY（full 预设默认）；'off' 保持 V4 行为（persistentMode 全权决定，mode() 报告 pty/snapshot 而非 router）；PTY 不可用时路由退化到快照并在 term_state.notes 说明（tests/contract.test.js、tests/host-contract.test.js） |
+| V5-4 | 按 Agent 记忆默认后端 | 一旦某 Agent 路由到 PTY，后续脚本与普通命令沿用 PTY 默认后端（state(owner).default_mode）；reset 清空两边状态与偏好（tests/persistent-router.test.js） |
+| V5-5 | term_state/客户端可观测 | term_state.persistent.mode 报告 Agent 当前默认后端（无状态时报告有效模式）；状态面板 modeLabel 识别 router（panel.modeRouter zh/en）；term_run 结果卡片沿用既有 terminal 卡片（scripts/verify-card.mjs） |
+| V5-6 | 配置校验 | persistentPreference 只接受 snapshot/pty/off，非法值启动时报错（tests/persistent-router.test.js 末用例） |
+
+### 6.2 里程碑
+
+**M10 快照优先与自动路由——已实现**
+1. src/config.js 增加 persistentPreference（默认 snapshot；full 预设为 pty；compat/conservative/standard 为 snapshot），resolveConfig 校验。
+2. 原 PTY 实现迁到 src/persistent-pty.js，src/persistent.js 只做再导出，既有 tests/persistent.test.js 与 tests/persistent-script.test.js 的导入路径不变。
+3. 新增 src/persistent-router.js：classifyPersistentCommand（函数/alias 定义、source/.、交互程序、sudo/doas）、seedCommand（cd/Set-Location + export/$env:）、createPersistentRouter（run/runScript/runBackground/reset/state/mode/noticeMode）。
+4. src/index.js 改用 router（快照与 PTY 两个注册表都传入）；src/persistent-snapshot.js 增加 raw(owner) 供播种。
+5. tests/persistent-router.test.js 覆盖分类、播种、默认/pty/off 偏好、无 PTY 退化、脚本/后台路由、reset、term_state、term_run 端到端、配置校验。
+
+**M11 状态与观测——已实现**
+6. src/tools.js 的 term_state：persistent.mode 报告 Agent 默认后端（term_state 有状态时取 shell.default_mode，否则取 noticeMode()）；shell 在默认后端为 PTY 时报告 PTY 会话。
+7. client.js modeLabel 支持 router，字典增加 panel.modeRouter（zh/en），状态面板不显示无标签的模式。
+8. noticeMode()：snapshot 偏好下报告快照（有效默认），pty 偏好下在 PTY 不可用时报告快照（供 capabilityNotes 降级说明）。
+
+**M12 验证与文档——已完成**
+9. node --test "tests/*.test.js"（132 通过）、node scripts/verify-card.mjs（7 项 PASS）、node scripts/build.mjs（lib/ 重建）。
+10. README 配置表与模式说明、IMPLEMENTATION-NOTES §12、VALIDATION 的 V5 验证条目同步。
+
+### 6.3 明确不做
+
+- 不在插件内实现第二套 PTY 或进程执行器；只复用宿主 ctx.shell/ctx.terminals/ctx.jobs。
+- 不给快照模式模拟函数/alias/交互程序：这些命令直接路由到 PTY（或没有 PTY 时保持快照并标注限制）。
+- 不改变宿主工具的默认隐藏策略（disableHostTools 默认仍为 []）。
+- 不把后台 job 路由到 PTY 快照以外的新执行器；后台命令按同一命令路由判断选择后端。

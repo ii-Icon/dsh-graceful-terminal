@@ -469,6 +469,13 @@ export function createSnapshotRegistry(ctx, { config, dialect }) {
     state,
     mode: () => 'snapshot',
     envFor,
+    /**
+     * Raw snapshot record for the agent (V5 router seeding): the committed
+     * working directory and exported environment entries.
+     * @param {object} owner agent.
+     * @returns {{ cwd: string, env: Record<string, string> } | undefined} raw snapshot.
+     */
+    raw: (owner) => snapshots.get(owner),
     reset: async (owner) => {
       snapshots.delete(owner);
     },

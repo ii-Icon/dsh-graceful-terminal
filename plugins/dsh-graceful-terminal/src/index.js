@@ -11,6 +11,7 @@ import { Config, resolveConfig } from './config.js';
 import { capabilityNotes, probeHost, resolvePersistentMode } from './host-adapter.js';
 import { PageStore } from './pages.js';
 import { createPersistentRegistry } from './persistent.js';
+import { createPersistentRouter } from './persistent-router.js';
 import { createSnapshotRegistry } from './persistent-snapshot.js';
 import { shellDialectOf } from './runtime.js';
 import { createSessionTool } from './sessions.js';
@@ -75,29 +76,34 @@ export function apply(ctx, rawConfig) {
     ctx.logger?.info('graceful-terminal: systemPrompt service is not loaded; prompt guidance is skipped');
   }
 
-  // Persistent shell (L2 + V3 M4): a PTY-backed shell when the composition
-  // mounts the terminal service with a matching backend, otherwise a
-  // snapshot-mode registry (cwd and exported variables travel as env entries
-  // on the one-shot executor). `persistentMode: "pty"` requires the terminal
-  // service; `"snapshot"` always uses the snapshot; "auto" picks PTY when
-  // available and degrades to the snapshot otherwise.
+  // Persistent shell (L2 + V3 M4 + V5 router): the snapshot registry is
+  // always the default fast path when the shell executor exists; the PTY
+  // registry is created whenever the composition can provide one. The router
+  // picks the backend per call: `persistentPreference` "snapshot" (default)
+  // keeps snapshot calls on the one-shot executor and lazily starts a PTY
+  // shell (seeded from the snapshot state) when a command needs one;
+  // "pty" routes everything to the PTY; "off" keeps the V4 behavior where
+  // `persistentMode` decides. When only one backend is available the router
+  // falls back to it.
   const dialect = shellDialectOf(ctx.get('shell'));
   const probe = probeHost(ctx);
   const persistentMode = resolvePersistentMode(config, probe);
-  let persistent;
-  if (persistentMode === 'pty') {
-    persistent = createPersistentRegistry(ctx, { config, dialect });
-  } else if (persistentMode === 'snapshot') {
-    persistent = createSnapshotRegistry(ctx, { config, dialect });
-  }
-  if (persistent !== undefined) {
-    ctx.effect(() => () => { void persistent.dispose(); });
-  }
+  const snapshot = createSnapshotRegistry(ctx, { config, dialect });
+  const pty = createPersistentRegistry(ctx, { config, dialect });
+  const persistent = createPersistentRouter(ctx, {
+    config,
+    dialect,
+    snapshot,
+    pty: persistentMode === 'disabled' ? undefined : pty,
+    resolved: persistentMode,
+    probe,
+  });
+  ctx.effect(() => () => { void persistent.dispose(); });
   // Capability notes (V3 M4): every optional host service the plugin could
   // not find is reported through term_state.notes instead of failing a call.
   const capabilityNotesList = capabilityNotes(probe, {
-    persistent: persistent !== undefined,
-    persistentMode,
+    persistent: true,
+    persistentMode: persistentMode === 'disabled' ? 'disabled' : persistent.noticeMode?.() ?? persistentMode,
   });
 
   // Persistent shell (L2): one shell per agent. The mode is resolved above
