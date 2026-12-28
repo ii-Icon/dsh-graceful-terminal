@@ -6,7 +6,7 @@
 
 - **一次性执行与脚本**：`term_run` 支持 `language: "shell" | "python" | "node"`，`command`/`script` 免落盘（脚本经 stdin 交给解释器），`timeout` + `on_timeout`（`promote` 转后台 / `kill` 终止），`max_bytes` 分页。
 - **结构化结果**：`ok`/`exit_code`/`signal`/`timed_out`/`killed`/`duration_ms`/`cwd`，`stdout`/`stderr` 带 `bytes`/`truncated`/`cursor`/`spill_path`；按 `kind`（`foreground`/`promoted`/`background`）分字段集，`additionalProperties: false`。
-- **持久 shell**：`term_run(persist: true)` 保留 `cd` 与导出变量；`persistentMode: auto | pty | snapshot`；V5 的 `persistentPreference: snapshot | pty | off` 让普通命令走快照快路径、函数/alias/`source`/交互程序自动路由到 PTY 并从快照状态播种。
+- **持久 shell**：`term_run(persist: true)` 保留 `cd` 与导出变量；`persistentMode: auto | pty | snapshot`；`persistentPreference: snapshot | pty | off` 让普通命令走快照快路径、函数/alias/`source`/交互程序自动路由到 PTY 并从快照状态播种。
 - **交互终端**：`term_session(action)` 在宿主 `ctx.terminals` 可用时注册，封装 `open`/`send`/`read`/`signal`/`close`/`list`。
 - **观测与卡片**：`term_state.status_meta`（schema 1）驱动 Web 终端状态面板与活动项；`term_run` 结果带 `headline`/`truncated`/`sandbox_denied` 等展示元数据。
 - **沙箱升级**：执行器支持时接受 `sandbox_permissions` + `justification`，经宿主审批服务做同轮一次性升级。
