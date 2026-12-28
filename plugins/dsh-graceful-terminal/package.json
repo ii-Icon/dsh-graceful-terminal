@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "更优雅的终端：让 Agent 以更少、更准的调用使用 shell，结构化返回退出码、工作目录、截断分页与沙箱事实。",
+  "description": "Let agents use the terminal with fewer, more accurate calls: structured results, paginated output, persistent shells, and sandbox facts.",
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -12,7 +12,6 @@
     "shell"
   ],
   "license": "MIT",
-  "description": "Let agents use the terminal with fewer, more accurate calls: structured results, paginated output, persistent shells, and sandbox facts.",
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",

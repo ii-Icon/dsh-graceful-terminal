@@ -2,3 +2,4 @@
 lib/
 # 本地打包的发布 tarball
 *.tgz
+scratch/

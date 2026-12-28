@@ -1,6 +1,6 @@
 # 真机验证清单（Graceful Terminal V1 + L2）
 
-本文列出需要**真实 DeepSeek Harness 会话**（Desktop 0.2.2-rc.5 或更新，启用 `dsh-graceful-terminal` 与 `@deepseek-ai/dsh-experimental-terminal-bundle`）才能完成的验证项。单元测试覆盖的行为（`node --test "tests/*.test.js"`，91 项）不在此重复。
+本文列出需要**真实 DeepSeek Harness 会话**（Desktop 0.2.2-rc.5 或更新，启用 `dsh-graceful-terminal` 与 `@deepseek-ai/dsh-experimental-terminal-bundle`）才能完成的验证项。单元测试覆盖的行为（`node --test "tests/*.test.js"`）不在此重复。
 
 每项记录：操作、预期、实际结果、结论（通过/失败/跳过）。把记录回填到 `IMPLEMENTATION-NOTES.md` 对应小节。
 
@@ -189,24 +189,24 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 | 项 | 状态 | 备注 |
 |---|---|---|
 | A 首条命令计时 | 通过 | 5 次 Get-Location 均 ok/exit 0（736–740ms，修复 spawn 前新 shell 首条 4175/4147ms）；慢命令 1531ms；无 note、无包装行、cwd 一致（见上表） |
-| B1–B4 重置语义 | B1/B2/B4 通过；B3 跳过（按用户决定不做人工 GUI 验证） | B1 超时 2268ms reset（timed out 1500ms）；B2 旧 pty 不在列表；B4 exit 后 reset 并在新 shell 成功；B3 需用户在工具运行期间点击 GUI 停止按钮，未执行（单测覆盖） |
-| C 沙箱升级 | 跳过 | 当前会话 approval=never、无 sandbox_permissions 字段，按前置跳过；审批编排由 5 个 mock 单测覆盖 |
-| D 客户端卡片 | 跳过（按用户决定不做人工 GUI 目视） | `node scripts/verify-card.mjs` 渲染断言 4 用例 PASS；GUI 目视/重放未执行 |
-| E disableHostTools: [] | 跳过（待人工重启验证） | 默认工具表仅 term_* 已确认；切 config 需重启 Desktop 新建会话 |
-| F HMR 卸载恢复 | 跳过（待人工 GUI 验证） | 单测覆盖注销/清理与重新启用 |
+| B1–B4 重置语义 | B1/B2/B4 通过；B3 单测通过（未在真机 GUI 点击停止） | B1 超时 2268ms reset（timed out 1500ms）；B2 旧 pty 不在列表；B4 exit 后 reset 并在新 shell 成功；B3 的 abort/reset 语义由 `tests/persistent.test.js` 覆盖，中止路径再经 `tests/composition.test.js` 的 in-flight abort 断言（工具在宿主操作 settle 后抛 `ABORTED`）；真机 GUI 停止按钮未点击 |
+| C 沙箱升级 | 机制级通过（组合测试） | 本机会话 approval=never 无 `sandbox_permissions` 字段，未做真机弹窗；`tests/approval.test.js`（C/C2/C3/C4）经组合 apply 验证批准（`approval.request` 一次、以升级模式执行一次、下次调用回到 standing 模式）、拒绝/取消/不可用（稳定 code 且未执行命令）、非受限执行器不广告字段、`term_session` 不走审批 |
+| D 客户端卡片 | 渲染通过；GUI 目视未做 | `node scripts/verify-card.mjs` 7 项 PASS；`scratch/bundle-probe.mjs` 用 Playwright headless Chrome 加载 `client.js` 断言 4 项注册（locale、`tool.call.toolview`、`conversation.session.panel.section` order 310、`sessionPanelActivities` order 320）与 disposer 可调用；真实 GUI 与重放未目视 |
+| E disableHostTools: [] | 机制级通过（组合测试） | `tests/lifecycle.test.js` E/E2：`disableHostTools: []` 不产生 deny 层，宿主 `bash`/`pwsh` 与 `term_*` 共存；默认预设不隐藏宿主工具，`preset: 'standard'` 才隐藏；真机重启后未重新核对工具表 |
+| F HMR 卸载恢复 | 机制级通过（组合测试） | `tests/lifecycle.test.js` F/F2：注销撕掉 `term_*`、指引 section、listener，`term_session` 的 inject scope 随 terminals 服务 unmount/mount 释放与重注册，重装无重复注册；`tools.restrict` deny 层归 Agent fiber，`agent.dispose()` 后宿主工具恢复；未做 GUI 人工目视 |
 
 ## V4 验证说明（跳过项与替代验证）
 
-按用户决定（m21317「先跳过测试，继续推进」），V4 不补真机 C/E/F、GUI 目视与性能基线；以下记录每项的跳过原因与现有替代验证：
+按用户决定（m21317「先跳过测试，继续推进」），V4 不补真机 GUI 验证；以下记录每项的未做原因与现有替代验证（机制级组合测试见 `tests/lifecycle.test.js`、`tests/composition.test.js`、`tests/approval.test.js`）：
 
-| 项 | 跳过原因 | 替代验证（单测/脚本） |
+| 项 | 未做的原因 | 替代验证（单测/脚本） |
 |---|---|---|
-| B3 GUI 停止按钮 | 需人工在 GUI 会话中点击停止按钮 | `tests/persistent.test.js` 的 abort/reset 用例；`scripts/verify-b3.mjs` 可带 `DSH_WEB_TOKEN` 运行 |
-| C 沙箱升级真机 | 当前会话 approval=never、无 `sandbox_permissions` 字段 | 审批编排 5 个 mock 单测（批准/拒绝/取消/不可用/非更宽模式/同模式免审批/缺 justification） |
-| D GUI 卡片目视 | 需人工目视与重放 | `node scripts/verify-card.mjs` 7 项 PASS（卡片 4 用例 + 状态面板 zh/en/空态 + activity 注册） |
-| E `disableHostTools: []` 重启回归 | 切 config 需重启 Desktop 新建会话 | `tests/config.test.js`、`tests/plugin.test.js`（默认 `[]`、`standard`/`full` 隐藏、apply 隐藏与放行） |
-| F HMR 卸载恢复 | 需 `plugin_manager` 禁用/重载后人工目视 | `tests/plugin.test.js` 注销/清理与重新启用无重复注册 |
-| V3-8 性能基线 | 跳过真机计时 | `tests/snapshot.test.js` 断言快照路径每次 persist 恰好 1 次 `shell.execute`（V4-4）；PTY 首条数据沿用既有 736–740ms |
+| B3 GUI 停止按钮 | 需人工在 GUI 会话中点击停止按钮 | `tests/persistent.test.js` 的 abort/reset 用例；`tests/approval.test.js` 与 `tests/composition.test.js` 的 in-flight abort 断言；`scripts/verify-b3.mjs` 可带 `DSH_WEB_TOKEN` 运行 |
+| C 沙箱升级真机 | 当前会话 approval=never、无 `sandbox_permissions` 字段 | `tests/plugin.test.js` 的审批 mock 单测 + `tests/approval.test.js` C/C2/C3/C4（经组合 apply 的批准/拒绝/取消/不可用/非受限执行器不广告字段/仅 term_run 走审批） |
+| D GUI 卡片目视 | 需人工目视与重放 | `node scripts/verify-card.mjs` 7 项 PASS（卡片 4 用例 + 状态面板 zh/en/空态 + activity 注册）；`scratch/bundle-probe.mjs` 用 Playwright headless Chrome 加载 `client.js` 断言 4 项注册与 disposer |
+| E `disableHostTools: []` 重启回归 | 切 config 需重启 Desktop 新建会话 | `tests/config.test.js`、`tests/plugin.test.js`；`tests/lifecycle.test.js` E/E2 经组合 apply 验证无 deny、宿主工具与 `term_*` 共存、`preset: 'standard'` 隐藏 |
+| F HMR 卸载恢复 | 需 `plugin_manager` 禁用/重载后人工目视 | `tests/lifecycle.test.js` F/F2：注销清理、inject scope 随 terminals 服务释放/重注册、重装无重复注册、Agent fiber 释放 deny 后宿主工具恢复 |
+| V3-8 性能基线 | 跳过真机计时 | `scratch/perf-baseline.mjs`（机制级，fake executor，200 次）：快照 persist run mean 0.010ms / p50 0.007ms / p95 0.013ms，reset mean 0.001ms，term_run 一次执行 mean 0.011ms / p95 0.020ms，term_state mean 0.005ms；每次 persist 恰好 1 次 `shell.execute`（`tests/snapshot.test.js` V4-4 断言）；PTY 首条数据沿用既有 736–740ms |
 
 ## V5 验证说明（快照优先 + 自动路由）
 
@@ -218,4 +218,4 @@ term_run(description: "try to write outside the sandbox", command: "<被沙箱�
 | V5-4 按 Agent 记忆默认后端 | 通过（单测） | 一次路由到 PTY 后脚本/普通命令沿用 PTY；reset 清空两边状态与偏好 |
 | V5-5 term_state/客户端 | 通过（单测 + 卡片） | term_state 报告默认后端（snapshot→pty 切换）；scripts/verify-card.mjs 7 项 PASS |
 | V5-6 配置校验 | 通过（单测） | persistentPreference 非法值抛 persistentPreference must be "snapshot", "pty", or "off" |
-| 真机 GUI 目视（V5） | 跳过 | 与 V4 相同：Web GUI 需认证 token，无 GUI 目视证据；单测与卡片验证覆盖行为 |
+| 真机 GUI 目视（V5） | 未做（机制级验证通过） | Web GUI 需认证 token（进程内随机，不落盘），无法自动化取到；`tests/composition.test.js` 覆盖组合、`tests/lifecycle.test.js` 覆盖生命周期、`tests/approval.test.js` 覆盖审批、`scripts/verify-card.mjs` 7 项 PASS、`scratch/bundle-probe.mjs` 覆盖 `client.js` 模块加载与 4 项注册 |
