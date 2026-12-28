@@ -411,3 +411,25 @@ GracefulTerminal 插件（Host 半）
 - 不给快照模式模拟函数/alias/交互程序：这些命令直接路由到 PTY（或没有 PTY 时保持快照并标注限制）。
 - 不改变宿主工具的默认隐藏策略（disableHostTools 默认仍为 []）。
 - 不把后台 job 路由到 PTY 快照以外的新执行器；后台命令按同一命令路由判断选择后端。
+
+## 7. 结构化结果字段约定（V5 后评审）
+
+> 结论：`term_run` 的结果字段已经是「核心 + 按 kind 分叉 + 可选扩展」的结构，不再增加新的必填字段；需要优化的是**可选字段的判别式与文档化**，以及让模型/卡片/脚本三者使用同一套字段语义。以下各项均只做附加与文档化，不改已有字段类型。
+
+### 7.1 已确认的约定
+
+| 项 | 约定 | 落点 |
+|---|---|---|
+| `ok` | 派生字段：`exit_code === 0 && signal === null && !timed_out && !killed`，不独立存储 | `finalizeForeground` |
+| `mode` | **仅 `persistent: true` 的结果**出现：快照为 `"snapshot"`，PTY 为 `"pty"`；一次性 run 不带 | `RUN_RESULT_SCHEMA`（新增 `mode` 枚举字段） |
+| `routed` / `routed_reason` | 仅路由到 PTY 的调用出现：`routed: true` + 原因（与 `note` 前缀一致）；`note` 仍保留，供纯文本渲染 | `RUN_RESULT_SCHEMA`（可选字段）+ router `routedNote` |
+| 按 kind 的字段集 | `foreground`：`stdout`/`stderr`/`sandbox`/`note`/`persistent`/`mode`/`routed`/`routed_reason`/`reset`/`reset_reason`；`promoted`：`job_id`/`stdout`/`stderr`/`sandbox`；`background`：`job_id`/`note` | `RUN_RESULT_SCHEMA` 的 oneOf 三分支 |
+| `additionalProperties: false` | 每个分支封闭，未知字段由 schema 拒绝；新增字段先加 schema 再加实现 | `RUN_RESULT_SCHEMA` |
+| `status_meta.schema` | 版本化（当前 `1`），客户端只读该版本；`presentMeta.schema` 同样版本化 | `contract.js` |
+
+### 7.2 不做的改动（评审结论）
+
+- 不把 `ok` 拆成 `status: "succeeded" | "failed" | "timed_out" | "killed" | "signal"`：现有四个布尔字段已能区分且卡片/渲染依赖它们，拆分是破坏性变更。
+- 不在 `stdout`/`stderr` 上增加 `lines` 计数或摘要：字节数与 `truncated` 已够用，摘要会让同一内容有两份事实源。
+- 不把 `term_session` 结果的宿主字段重命名/扁平化：它们原样转发宿主 `terminal_*` 结果，保持透传语义。
+- 不给 `background`/`promoted` 补 `stdout`/`stderr`：后台输出通过 `term_output`/`term_state` 读取，保持三 kind 的字段集差异是刻意的。

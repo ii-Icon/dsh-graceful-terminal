@@ -205,6 +205,8 @@ test('router default preference keeps stateless calls on the snapshot and routes
   assert.equal(alias.mode, undefined);
   assert.equal(alias.stdout, 'pty:alias ll="ls -l"');
   assert.ok(alias.note.startsWith('routed to the PTY persistent shell (shell function or alias definition)'));
+  assert.equal(alias.routed, true);
+  assert.equal(alias.routed_reason, 'shell function or alias definition');
   assert.equal(pty.calls.run.length, 2);
   assert.ok(pty.calls.run[0].includes('cd -- $') && pty.calls.run[0].includes('export KEEP=$'));
   assert.equal(pty.calls.run[1], 'alias ll="ls -l"');
@@ -214,6 +216,7 @@ test('router default preference keeps stateless calls on the snapshot and routes
   // Later plain commands stay in the PTY once the agent lives there.
   const after = await router.run(agent, 'echo again', { timeoutMs: 1000 }, makeExec(agent));
   assert.equal(after.stdout, 'pty:echo again');
+  assert.equal(after.routed, undefined);
   assert.equal(pty.calls.run.length, 3);
   assert.equal(snapshot.calls.run.length, 2);
 });

@@ -213,7 +213,7 @@ export function createPersistentRouter(ctx, { config, dialect, snapshot, pty, re
       await seedPty(owner, request, exec);
       inPty.add(owner);
       const result = await pty.run(owner, command, request, exec, policy);
-      return decision.reason === undefined ? result : { ...result, note: routedNote(result.note, decision.reason) };
+      return decision.reason === undefined ? result : { ...result, routed: true, routed_reason: decision.reason, note: routedNote(result.note, decision.reason) };
     }
     if (!snapshotAvailable) {
       throw new ToolContextUnavailableError('persistent shell requires the shell executor service or the host terminal service');
