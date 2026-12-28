@@ -1,7 +1,6 @@
 {
   "name": "dsh-graceful-terminal",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "Let agents use the terminal with fewer, more accurate calls: structured results, paginated output, persistent shells, and sandbox facts.",
   "keywords": [
@@ -12,6 +11,17 @@
     "shell"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ii-Icon/dsh-graceful-terminal.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ii-Icon/dsh-graceful-terminal/issues"
+  },
+  "homepage": "https://github.com/ii-Icon/dsh-graceful-terminal#readme",
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",
