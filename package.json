@@ -1,0 +1,60 @@
+{
+  "name": "dsh-graceful-terminal",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Let agents use the terminal with fewer, more accurate calls: structured results, paginated output, persistent shells, and sandbox facts.",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "plugin",
+    "terminal",
+    "shell"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ii-Icon/dsh-graceful-terminal.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ii-Icon/dsh-graceful-terminal/issues"
+  },
+  "homepage": "https://github.com/ii-Icon/dsh-graceful-terminal#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "client.js",
+    "locale",
+    "docs",
+    "cordis.patch.yml",
+    "icon.svg",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\""
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-tool"
+      ]
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5"
+  }
+}

@@ -1,0 +1,6 @@
+# dsh-graceful-terminal bundle patch：一行装配进 profile。
+#
+# 运行时使用发布包内的 lib/index.js（由 scripts/build.mjs 从 src/ 生成）；profile 中的 isolate/config 覆盖见 README「启用步骤」。
+- insert:
+    - id: graceful-terminal
+      name: dsh-graceful-terminal

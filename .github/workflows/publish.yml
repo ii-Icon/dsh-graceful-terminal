@@ -1,0 +1,58 @@
+name: Publish to npm
+
+# 推送 v* 标签，或手动运行一次，就完成一次发布：
+# 1. 校验 package.json 版本与标签一致
+# 2. 从 src/ 重建 lib/（lib/ 不进 git，发布包必须现构建）
+# 3. 构建并运行单元测试与卡片检查
+# 4. npm publish 到 registry.npmjs.org
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - name: Build lib from src
+        run: node scripts/build.mjs
+
+      - name: Unit tests
+        run: node --test "tests/*.test.js"
+
+      - name: Card checks
+        run: node scripts/verify-card.mjs
+
+      - name: Publish
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "dsh-graceful-terminal@$version" version >/dev/null 2>&1; then
+            echo "::error::dsh-graceful-terminal@$version is already published; bump the version first"
+            exit 1
+          fi
+          npm publish
