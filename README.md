@@ -165,6 +165,8 @@ node scripts/verify-card.mjs      # 卡片渲染断言（机制级，不需要�
 
 测试覆盖工具注册、参数校验、持久 shell 重置语义、快照/PTY 路由、卡片渲染与状态面板结构。
 
+支持的运行环境：Node.js 22、24、26（ESM）。CI 在 Ubuntu 上跑 `Unit tests`，目前该步骤失败而 Windows 本地 146/146 通过；在 Linux/macOS 上用之前请先本地跑一遍测试，问题定位后会在后续版本修复。
+
 ## 许可证
 
 MIT，见 [LICENSE](LICENSE)。
