@@ -387,6 +387,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
         try { operation.cancel(); } catch {}
       }
       commandController.abort(new Error('persistent command aborted'));
+      rejectWait?.(new Error('persistent command aborted'));
     };
     request.signal?.addEventListener('abort', abortWait, { once: true });
     let first = true;
@@ -398,6 +399,19 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
     let baselineTries = 0;
     /** @type {object | undefined} */
     let operation;
+    // The host wait does not always settle when its operation is cancelled,
+    // so the deadline timer and the abort end our own wait: a wait that
+    // settles after the outcome was decided is ignored.
+    /** @type {((reason: Error) => void) | undefined} */
+    let rejectWait;
+    /** @type {NodeJS.Timeout | undefined} */
+    let deadlineTimer;
+    // The host wait can outlive the run (its cancel may leave the promise
+    // pending, and a later rejection would otherwise be unhandled).
+    const guardWait = (promise) => {
+      promise.catch(() => {});
+      return promise;
+    };
     let fallback = '';
     let fallbackTruncated = false;
     let viewport = '';
@@ -422,6 +436,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
               // The send has no usable signal in 0.2.2; cancel the operation when the API allows it.
               if (typeof operation?.cancel === 'function') operation.cancel();
               else commandController.abort(new Error('persistent command deadline'));
+              rejectWait?.(new Error('persistent command deadline'));
             }, Math.max(1, deadline - Date.now()))
           : undefined;
         timer?.unref?.();
@@ -433,16 +448,28 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
             signal: commandController.signal,
           });
           first = false;
-          result = await operation.done;
+          const done = guardWait(operation.done);
+          // The wait ends on its own deadline even while a polling pause runs,
+          // so a shell that never settles cannot hold the run past timeout.
+          result = await new Promise((resolve, reject) => {
+            rejectWait = reject;
+            if (Number.isFinite(deadline)) {
+              deadlineTimer = setTimeout(() => reject(new Error('persistent command deadline')), Math.max(1, deadline - Date.now()));
+            }
+            done.then(resolve, reject);
+          });
+          rejectWait = undefined;
+          clearTimeout(deadlineTimer);
+          deadlineTimer = undefined;
           if (result.waitReason === 'stdin_read' && stdinReadSince === 0) stdinReadSince = Date.now();
         } catch (error) {
           if (exec.signal?.aborted === true) {
             await reset(owner, 'persistent shell command aborted');
             throw new ToolAbortedError(exec.signal.reason);
           }
-          // A deadline that cancels the host wait is a timeout, not a send
+          // A wait that the run's own deadline ended is a timeout, not a send
           // failure: reset with the timeout reason and the timeout result.
-          if (Date.now() >= deadline) {
+          if (/persistent command deadline/.test(error instanceof Error ? error.message : '')) {
             await reset(owner, 'persistent shell command timed out');
             return {
               kind: 'foreground',
@@ -730,6 +757,7 @@ export function createPersistentRegistry(ctx, { config, dialect }) {
         await pause(POLL_INTERVAL_MS);
       }
     } finally {
+      clearTimeout(deadlineTimer);
       commandController.signal.removeEventListener('abort', onAbort);
       request.signal?.removeEventListener('abort', abortWait);
     }

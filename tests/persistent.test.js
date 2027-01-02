@@ -423,20 +423,14 @@ test('reports the timeout deadline as a timeout reset even when the host send re
   const terminals = makeTerminals([{ scrollback: '' }, { scrollback: '' }, { scrollback: '' }]);
   const registry = createPersistentRegistry(makeCtx(terminals), { config: resolveConfig({ enablePersistent: true }), dialect: 'bash' });
   const originalSend = terminals.startSend;
+  // The command wait accepts the command and never settles, and the host does
+  // not settle it from a cancel either; the run's own deadline ends the wait.
   let commandSent = false;
   terminals.startSend = (owner, id, request) => {
     const operation = originalSend(owner, id, request);
     if (request.text !== '' && request.text !== startupLine('bash')) {
       commandSent = true;
-      const controller = new AbortController();
-      const timerSignal = request.signal;
-      timerSignal?.addEventListener('abort', () => controller.abort(), { once: true });
-      return {
-        done: new Promise((_resolve, reject) => {
-          controller.signal.addEventListener('abort', () => reject(new Error('host wait cancelled')), { once: true });
-        }),
-        cancel() { controller.abort(); },
-      };
+      return { done: new Promise(() => {}), cancel() {} };
     }
     return operation;
   };
